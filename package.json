@@ -15,14 +15,17 @@
 		"lint": "prettier --check .",
 		"format": "prettier --write .",
 		"db:push": "supabase db push",
-		"db:types": "supabase gen types typescript --project-id tydgktmbpjeywrptqmuo > src/lib/server/database.types.ts"
+		"db:types": "supabase gen types typescript --project-id tydgktmbpjeywrptqmuo > src/lib/server/database.types.ts",
+		"og": "node scripts/gen-og.mjs",
+		"deploy": "npm run build && wrangler deploy"
 	},
 	"engines": {
 		"node": ">=20"
 	},
 	"devDependencies": {
 		"@playwright/test": "^1.66.1",
-		"@sveltejs/adapter-vercel": "^6.3.5",
+		"@resvg/resvg-js": "^2.6.2",
+		"@sveltejs/adapter-cloudflare": "^7.2.10",
 		"@sveltejs/kit": "^2.70.4",
 		"@sveltejs/vite-plugin-svelte": "^6.2.4",
 		"@tailwindcss/vite": "^4.3.5",
@@ -30,16 +33,16 @@
 		"prettier": "^3.10.3",
 		"prettier-plugin-svelte": "^4.2.0",
 		"prettier-plugin-tailwindcss": "^0.8.1",
+		"satori": "^0.67.1",
 		"svelte": "^5.63.0",
 		"svelte-check": "^4.8.2",
 		"tailwindcss": "^4.3.5",
 		"typescript": "^5.9.3",
 		"vite": "^7.3.8",
-		"vitest": "^3.2.7"
+		"vitest": "^3.2.7",
+		"wrangler": "^4.177.0"
 	},
 	"dependencies": {
-		"@resvg/resvg-js": "^2.6.2",
-		"@supabase/supabase-js": "^2.121.0",
-		"satori": "^0.67.1"
+		"@supabase/supabase-js": "^2.121.0"
 	}
 }

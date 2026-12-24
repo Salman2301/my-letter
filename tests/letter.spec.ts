@@ -79,7 +79,7 @@ test('write, share, open and delete a letter', async ({ page, browser }) => {
 	await expect(reader.getByText('Playwright wrote you a letter')).toBeVisible();
 	await expect(reader.locator('meta[property="og:image"]')).toHaveAttribute(
 		'content',
-		/\/og\.png$/
+		/\/og\/kraft\.png$/
 	);
 	await shot(reader, 'envelope');
 	await reader.getByRole('button', { name: 'Open your letter' }).click();

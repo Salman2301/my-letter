@@ -2,7 +2,7 @@ import { error } from '@sveltejs/kit';
 import { expiryToDate, type LetterInput, type PublicLetter } from '$lib/letter';
 import { isOccasion, isPaper, isScript } from '$lib/occasions';
 import { db } from './supabase';
-import { hashPasscode, newSlug, newToken, safeEqualHex, sha256 } from './crypto';
+import { hashPasscode, newSlug, newToken, safeEqual, sha256 } from './crypto';
 import type { Tables } from './database.types';
 
 export type LetterRow = Tables<'letters'>;
@@ -45,7 +45,7 @@ export async function getBySlug(slug: string): Promise<LetterRow | null> {
 /** Loads a letter and checks the private edit token. Throws 404 on any mismatch. */
 export async function getForOwner(slug: string, token: string | null): Promise<LetterRow> {
 	const row = await getBySlug(slug);
-	if (!row || !token || !safeEqualHex(sha256(token), row.edit_token_hash))
+	if (!row || !token || !safeEqual(await sha256(token), row.edit_token_hash))
 		error(404, 'Letter not found');
 	return row;
 }
@@ -53,7 +53,7 @@ export async function getForOwner(slug: string, token: string | null): Promise<L
 export async function createLetter(input: LetterInput, creatorKey: string) {
 	const token = newToken();
 	const base = {
-		edit_token_hash: sha256(token),
+		edit_token_hash: await sha256(token),
 		recipient: input.recipient,
 		sender: input.sender,
 		closing: input.closing,

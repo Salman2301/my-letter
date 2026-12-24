@@ -23,7 +23,7 @@ export const actions: Actions = {
 		const parsed = parseLetterForm(form, 'create');
 		if (!parsed.ok) return fail(400, { errors: parsed.errors, values: parsed.values });
 
-		const key = clientKey(getClientAddress());
+		const key = await clientKey(getClientAddress());
 		const okHour = await allow(`create:h:${key}`, 8, 60 * 60);
 		const okDay = okHour && (await allow(`create:d:${key}`, 30, 24 * 60 * 60));
 		if (!okHour || !okDay)

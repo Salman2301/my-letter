@@ -2,7 +2,8 @@ import { defineConfig, devices } from '@playwright/test';
 
 export default defineConfig({
 	webServer: {
-		command: 'npm run build && E2E_BYPASS_RATE_LIMIT=1 npm run preview -- --port 4173',
+		// Runs the real Workers runtime. Secrets come from .dev.vars (gitignored).
+		command: 'npm run build && wrangler dev --port 4173',
 		port: 4173,
 		reuseExistingServer: true
 	},

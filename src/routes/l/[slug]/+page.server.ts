@@ -29,7 +29,7 @@ export const actions: Actions = {
 		if (!row.passcode_hash) return { body: row.body };
 
 		const passcode = String((await request.formData()).get('passcode') ?? '');
-		const key = clientKey(getClientAddress());
+		const key = await clientKey(getClientAddress());
 		if (!(await allow(`unlock:${row.id}:${key}`, 8, 15 * 60)))
 			return fail(429, { unlockError: 'Too many tries. Please wait a few minutes and try again.' });
 		if (!passcode || !(await verifyPasscode(passcode, row.passcode_hash)))
@@ -50,7 +50,7 @@ export const actions: Actions = {
 				.trim()
 				.slice(0, 1000) || null;
 
-		const key = clientKey(getClientAddress());
+		const key = await clientKey(getClientAddress());
 		if (!(await allow(`report:${key}`, 10, 60 * 60)))
 			return fail(429, { reportError: 'Too many reports. Please try again later.' });
 		await fileReport(row, reason, details, key);

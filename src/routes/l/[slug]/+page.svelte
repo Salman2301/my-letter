@@ -18,7 +18,7 @@
 	let unlockError = $state<string | null>(null);
 	let reporting = $state(false);
 
-	const ogImage = $derived(`${page.url.origin}/l/${letter.slug}/og.png`);
+	const ogImage = $derived(`${page.url.origin}/og/${letter.paper}.png`);
 	const title = $derived(`A letter for ${letter.recipient}`);
 	const writeBackHref = $derived(
 		`/write?occasion=${letter.occasion}${letter.sender ? `&to=${encodeURIComponent(letter.sender)}` : ''}`
