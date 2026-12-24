@@ -14,15 +14,16 @@
 		"test:e2e": "playwright test",
 		"lint": "prettier --check .",
 		"format": "prettier --write .",
-		"db:push": "supabase db push",
-		"db:types": "supabase gen types typescript --project-id tydgktmbpjeywrptqmuo > src/lib/server/database.types.ts",
 		"og": "node scripts/gen-og.mjs",
-		"deploy": "npm run build && wrangler deploy"
+		"deploy": "npm run build && wrangler deploy",
+		"db:migrate": "wrangler d1 migrations apply my-letter --local",
+		"thumbs": "node scripts/gen-design-thumbs.mjs"
 	},
 	"engines": {
 		"node": ">=20"
 	},
 	"devDependencies": {
+		"@cloudflare/workers-types": "^5.20261217.1",
 		"@playwright/test": "^1.66.1",
 		"@resvg/resvg-js": "^2.6.2",
 		"@sveltejs/adapter-cloudflare": "^7.2.10",
@@ -41,8 +42,5 @@
 		"vite": "^7.3.8",
 		"vitest": "^3.2.7",
 		"wrangler": "^4.177.0"
-	},
-	"dependencies": {
-		"@supabase/supabase-js": "^2.121.0"
 	}
 }

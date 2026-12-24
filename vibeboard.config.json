@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "name": "my-letter",
+  "baseBranch": "main",
+  "apps": {
+    "web": {
+      "title": "Web",
+      "platform": "web",
+      "runner": "playwright",
+      "flowsDir": "tests",
+      "inputs": [
+        "src/**",
+        "static/**",
+        "svelte.config.js",
+        "tsconfig.json",
+        "vite.config.ts",
+        "package.json",
+        "package-lock.json"
+      ],
+      "appKind": "web",
+      "playwright": {
+        "service": "web",
+        "config": "playwright.config.ts"
+      },
+      "envFiles": [
+        ".env"
+      ]
+    }
+  },
+  "services": {
+    "web": {
+      "start": "E2E_BYPASS_RATE_LIMIT=1 npx vite dev --port ${port} --strictPort",
+      "port": {
+        "range": [
+          4330,
+          4399
+        ]
+      },
+      "ready": {
+        "url": "http://localhost:${port}/"
+      },
+      "scope": "worktree",
+      "envFile": ".env"
+    }
+  },
+  "worktree": {
+    "install": "npm ci",
+    "copyFiles": [
+      ".env",
+      ".dev.vars"
+    ]
+  }
+}

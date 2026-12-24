@@ -1,6 +1,7 @@
 import { defineConfig, devices } from '@playwright/test';
 
-const baseURL = process.env.BASE_URL;
+// BASE_URL: run against a live deploy; VIBEBOARD_BASE_URL: the dev server vibeboard starts.
+const baseURL = process.env.BASE_URL ?? process.env.VIBEBOARD_BASE_URL;
 
 export default defineConfig({
 	webServer: baseURL

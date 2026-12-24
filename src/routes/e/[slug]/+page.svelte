@@ -1,73 +1,60 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
 	import { page } from '$app/state';
-	import LetterForm from '$lib/components/LetterForm.svelte';
-	import LetterPaper from '$lib/components/LetterPaper.svelte';
 	import SiteHeader from '$lib/components/SiteHeader.svelte';
-	import type { FormValues } from '$lib/letter';
+	import ShareButtons from '$lib/components/ShareButtons.svelte';
+	import DesignStyle from '$lib/components/DesignStyle.svelte';
+	import DesignedEnvelope from '$lib/components/DesignedEnvelope.svelte';
+	import Editor from '$lib/components/editor/Editor.svelte';
+	import { getOccasion } from '$lib/occasions';
+	import { getTrack } from '$lib/music';
 
 	let { data, form } = $props();
 
 	const letter = $derived(data.letter);
+	const occasion = $derived(getOccasion(letter.occasion));
 	const shareUrl = $derived(`${page.url.origin}/l/${letter.slug}`);
-	const manageUrl = $derived(
-		`${page.url.origin}/e/${letter.slug}?k=${encodeURIComponent(data.token)}`
-	);
-	const initial = $derived<FormValues>({
-		occasion: letter.occasion,
-		recipient: letter.recipient,
-		sender: letter.sender ?? '',
-		closing: letter.closing ?? '',
-		body: data.body,
-		paper: letter.paper,
-		script: letter.script,
-		expiry: 'keep'
-	});
+	const manageUrl = $derived(data.token ? `${page.url.origin}/e/${letter.slug}?k=${encodeURIComponent(data.token)}` : null);
+	const shareText = $derived(letter.isPublic ? `An open letter to ${letter.recipient} 💌` : `I wrote you a letter 💌`);
 
-	let copied = $state<'share' | 'manage' | null>(null);
 	let editing = $state(false);
 	let savedAt = $state<number | null>(null);
-	let canShare = $state(false);
+	let copiedManage = $state(false);
 
-	$effect(() => {
-		canShare = typeof navigator !== 'undefined' && 'share' in navigator;
+	const fmt = (t: number) =>
+		new Date(t).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+	const status = $derived.by(() => {
+		if (data.state === 'burned') return { tone: 'done', text: `Read ${data.burnedAt ? fmt(data.burnedAt) : ''}. The words are gone now, as you wanted.` };
+		if (data.state === 'expired') return { tone: 'warn', text: 'The link has expired. Edit it to set a new expiry.' };
+		if (data.state === 'hidden') return { tone: 'warn', text: 'Hidden after several people reported it.' };
+		if (data.state === 'scheduled' && data.revealAt) return { tone: 'wait', text: `Sealed until ${fmt(data.revealAt)}. Send the link any time; it opens then.` };
+		if (data.views > 0)
+			return { tone: 'done', text: `Opened ${data.views === 1 ? 'once' : `${data.views} times`}${data.firstOpenedAt ? `, first on ${fmt(data.firstOpenedAt)}` : ''}.` };
+		return { tone: 'wait', text: 'Not opened yet.' };
 	});
 
-	async function copy(text: string, which: 'share' | 'manage') {
-		try {
-			await navigator.clipboard.writeText(text);
-		} catch {
-			const ta = document.createElement('textarea');
-			ta.value = text;
-			document.body.append(ta);
-			ta.select();
-			document.execCommand('copy');
-			ta.remove();
-		}
-		copied = which;
-		setTimeout(() => (copied = null), 1800);
-	}
+	const features = $derived(
+		[
+			letter.isPublic ? '🌍 Open letter' : data.hasPasscode ? '🔒 Passcode' : '🔗 Private link',
+			data.revealAt ? `⏳ Opens ${new Date(data.revealAt).toLocaleDateString()}` : null,
+			letter.readOnce ? '🔥 Read once' : null,
+			data.expiresAt ? `⌛ Expires ${new Date(data.expiresAt).toLocaleDateString()}` : null,
+			letter.music ? `🎵 ${getTrack(letter.music)?.title ?? 'Music'}` : null,
+			data.voice ? '🎙️ Voice note' : null
+		].filter(Boolean) as string[]
+	);
 
-	async function nativeShare() {
+	async function copyManage() {
+		if (!manageUrl) return;
 		try {
-			await navigator.share({
-				title: `A letter for ${letter.recipient}`,
-				text: `I wrote you a letter 💌`,
-				url: shareUrl
-			});
+			await navigator.clipboard.writeText(manageUrl);
+			copiedManage = true;
+			setTimeout(() => (copiedManage = false), 1800);
 		} catch {
-			/* cancelled */
+			/* ignore */
 		}
 	}
-
-	const fmt = (d: string) =>
-		new Date(d).toLocaleString(undefined, {
-			month: 'short',
-			day: 'numeric',
-			hour: 'numeric',
-			minute: '2-digit'
-		});
-	const message = $derived(`I wrote you a letter 💌 ${shareUrl}`);
 </script>
 
 <svelte:head>
@@ -75,172 +62,209 @@
 	<meta name="robots" content="noindex, nofollow" />
 </svelte:head>
 
+<DesignStyle designs={[data.design]} />
 <SiteHeader />
 
-<main class="mx-auto max-w-3xl px-4 pb-16 sm:px-6">
-	<div class="mt-2 mb-8 text-center">
-		{#if data.isNew}
-			<p class="text-wax text-sm font-medium tracking-[0.18em] uppercase">Sealed</p>
-			<h1 class="font-display mt-2 text-4xl font-semibold tracking-tight sm:text-5xl">
-				Your letter to {letter.recipient} is ready
-			</h1>
-			<p class="text-ink-soft mt-3">
-				Send them the link below. They’ll see an envelope addressed to them and open it with a tap.
-			</p>
-		{:else}
-			<h1 class="font-display text-4xl font-semibold tracking-tight sm:text-5xl">
-				Your letter to {letter.recipient}
-			</h1>
+<main class="mx-auto max-w-2xl px-4 pb-16 sm:px-6">
+	{#if !editing}
+		<section class="hero dl-backdrop" data-design={data.design.id}>
+			{#if data.isNew}<p class="kicker">Sealed with care</p>{/if}
+			<div class="env"><DesignedEnvelope design={data.design} recipient={letter.recipient} sender={letter.sender} /></div>
+			<h1>{data.isNew ? `Your letter to ${letter.recipient} is ready` : `Your letter to ${letter.recipient}`}</h1>
+			<p class={['status', status.tone]} role="status">{status.text}</p>
+			<div class="chips">
+				<span>{occasion.emoji} {occasion.name}</span>
+				{#each features as f (f)}<span>{f}</span>{/each}
+			</div>
+		</section>
+
+		{#if data.state !== 'burned'}
+			<section class="card share">
+				<h2>Send it</h2>
+				<div class="link-row">
+					<input class="field mono" readonly value={shareUrl} aria-label="Share link" onfocus={(e) => e.currentTarget.select()} />
+				</div>
+				<ShareButtons url={shareUrl} text={shareText} social={letter.isPublic} />
+				{#if data.hasPasscode}<p class="hint">Remember to tell them the passcode yourself.</p>{/if}
+			</section>
 		{/if}
-	</div>
 
-	{#if data.state !== 'ok'}
-		<p class="bg-wax/10 text-wax-deep mb-6 rounded-xl px-4 py-3 text-center text-sm">
-			{data.state === 'expired'
-				? 'This letter’s link has expired. Set a new expiry below to bring it back.'
-				: 'This letter was hidden after being reported by several people.'}
-		</p>
-	{/if}
+		<section class="actions">
+			<a class="btn-ghost" href="/l/{letter.slug}">Preview as {letter.recipient}</a>
+			{#if data.state !== 'burned'}<button type="button" class="btn-ghost" onclick={() => (editing = true)}>Edit letter</button>{/if}
+			<a class="btn-ghost" href="/letters">All my letters</a>
+		</section>
 
-	<section class="card space-y-4">
-		<h2 class="text-lg font-semibold">Share the link</h2>
-		<div class="flex gap-2">
-			<input
-				class="field min-w-0 flex-1 font-mono text-sm"
-				readonly
-				value={shareUrl}
-				aria-label="Share link"
-				onfocus={(e) => e.currentTarget.select()}
-			/>
-			<button type="button" class="btn-primary shrink-0" onclick={() => copy(shareUrl, 'share')}>
-				{copied === 'share' ? 'Copied!' : 'Copy'}
-			</button>
-		</div>
-		<div class="flex flex-wrap gap-2">
-			{#if canShare}
-				<button type="button" class="btn-ghost min-h-10 text-sm" onclick={nativeShare}>
-					Share…
-				</button>
-			{/if}
-			<a
-				class="btn-ghost min-h-10 text-sm"
-				href="https://wa.me/?text={encodeURIComponent(message)}"
-				target="_blank"
-				rel="noopener noreferrer"
-			>
-				WhatsApp
-			</a>
-			<a class="btn-ghost min-h-10 text-sm" href="sms:?&body={encodeURIComponent(message)}">
-				Text message
-			</a>
-			<a
-				class="btn-ghost min-h-10 text-sm"
-				href="mailto:?subject={encodeURIComponent(
-					`A letter for ${letter.recipient}`
-				)}&body={encodeURIComponent(message)}"
-			>
-				Email
-			</a>
-			<a class="btn-ghost min-h-10 text-sm" href="/l/{letter.slug}" target="_blank" rel="noopener">
-				See it as they will
-			</a>
-		</div>
-		{#if data.hasPasscode}
-			<p class="text-ink-soft text-sm">
-				🔒 It’s locked. Remember to give them the passcode separately.
-			</p>
+		{#if manageUrl}
+			<section class="card keep">
+				<h2>Keep this page</h2>
+				<p>This browser remembers your letters under <a href="/letters">My letters</a>. On another device, use this private link to edit or delete it. Don’t share it.</p>
+				<button type="button" class="link" onclick={copyManage}>{copiedManage ? 'Copied!' : 'Copy my private edit link'}</button>
+			</section>
 		{/if}
-	</section>
 
-	<section class="border-wax/30 bg-wax/5 mt-4 rounded-2xl border p-4 sm:p-5">
-		<h2 class="font-semibold">Keep this page private</h2>
-		<p class="text-ink-soft mt-1 text-sm">
-			This private link is the only way to edit or delete your letter. There’s no account, so
-			bookmark it or save it somewhere safe. Don’t send this one to them.
-		</p>
-		<button
-			type="button"
-			class="btn-ghost mt-3 min-h-10 text-sm"
-			onclick={() => copy(manageUrl, 'manage')}
+		{#if savedAt}<p class="saved" role="status">Changes saved.</p>{/if}
+
+		<form
+			method="POST"
+			action="?/delete"
+			class="delete"
+			use:enhance={({ cancel }) => {
+				if (!confirm(`Delete your letter to ${letter.recipient}? The link will stop working. This can’t be undone.`)) cancel();
+			}}
 		>
-			{copied === 'manage' ? 'Copied!' : 'Copy my private link'}
-		</button>
-	</section>
-
-	<section class="card mt-4">
-		<h2 class="text-lg font-semibold">Status</h2>
-		<ul class="text-ink-soft mt-2 space-y-1.5 text-[15px]">
-			<li>
-				{#if data.firstOpenedAt}
-					✉️ <span class="text-ink">Opened</span>, first on {fmt(data.firstOpenedAt)}{data.views > 1
-						? ` · ${data.views} opens`
-						: ''}
-				{:else}
-					✉️ Not opened yet
-				{/if}
-			</li>
-			<li>⏳ {data.expiresAt ? `Link expires ${fmt(data.expiresAt)}` : 'Link never expires'}</li>
-		</ul>
-	</section>
-
-	<section class="mt-8">
-		{#if !editing}
-			<div class="mx-auto max-w-xl">
-				<LetterPaper
-					recipient={letter.recipient}
-					sender={letter.sender}
-					closing={letter.closing}
-					paper={letter.paper}
-					script={letter.script}
-					body={data.body}
-					date={letter.createdAt}
-					compact
-				/>
-			</div>
-			<div class="mt-6 flex flex-col items-center gap-3 sm:flex-row sm:justify-center">
-				<button type="button" class="btn-ghost w-full sm:w-auto" onclick={() => (editing = true)}>
-					Edit letter
-				</button>
-				<form
-					method="POST"
-					action="?k={encodeURIComponent(data.token)}&/delete"
-					class="w-full sm:w-auto"
-					use:enhance={({ cancel }) => {
-						if (!confirm('Delete this letter for good? The link will stop working.')) cancel();
-					}}
-				>
-					<input type="hidden" name="k" value={data.token} />
-					<button class="btn text-wax-deep hover:bg-wax/10 w-full sm:w-auto">Delete letter</button>
-				</form>
-			</div>
-			{#if savedAt}<p class="text-ink-soft mt-3 text-center text-sm" role="status">
-					Changes saved.
-				</p>{/if}
-		{:else}
-			<div class="mb-4 flex items-center justify-between">
-				<h2 class="font-display text-3xl font-semibold">Edit</h2>
-				<button
-					type="button"
-					class="text-ink-soft text-sm underline"
-					onclick={() => (editing = false)}
-				>
-					Cancel
-				</button>
-			</div>
-			<LetterForm
-				mode="edit"
-				{initial}
-				errors={form?.errors}
-				hasPasscode={data.hasPasscode}
-				expiresAt={data.expiresAt}
-				action="?k={encodeURIComponent(data.token)}&/save"
-				hidden={{ k: data.token }}
-				submitLabel="Save changes"
-				onsaved={() => {
-					editing = false;
-					savedAt = Date.now();
-				}}
-			/>
-		{/if}
-	</section>
+			{#if data.token}<input type="hidden" name="k" value={data.token} />{/if}
+			<button class="danger">Delete letter</button>
+		</form>
+	{:else}
+		<div class="edit-head">
+			<h1 class="font-display text-3xl font-semibold">Edit your letter</h1>
+			<button type="button" class="btn-ghost" onclick={() => (editing = false)}>Cancel</button>
+		</div>
+		<Editor
+			mode="edit"
+			initial={data.initial}
+			design={data.design}
+			errors={form?.errors}
+			hasPasscode={data.hasPasscode}
+			revealAt={data.revealAt}
+			expiresAt={data.expiresAt}
+			voice={data.voice}
+			action="?/save"
+			submitLabel="Save changes"
+			hidden={data.token ? { k: data.token } : {}}
+			onsaved={() => {
+				editing = false;
+				savedAt = Date.now();
+			}}
+		/>
+	{/if}
 </main>
+
+<style>
+	.hero {
+		text-align: center;
+		border-radius: 28px;
+		padding: 28px 16px 22px;
+		margin: 4px -6px 18px;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 14px;
+	}
+	.kicker {
+		font-size: 12.5px;
+		font-weight: 600;
+		letter-spacing: 0.18em;
+		text-transform: uppercase;
+		color: var(--color-wax);
+		margin: 0;
+	}
+	.env {
+		transform: scale(0.82);
+		margin: -18px 0 -22px;
+	}
+	h1 {
+		font-family: var(--font-display);
+		font-size: clamp(30px, 7vw, 44px);
+		font-weight: 600;
+		line-height: 1.1;
+		letter-spacing: -0.01em;
+		margin: 0;
+	}
+	.status {
+		margin: 0;
+		font-size: 15px;
+		padding: 7px 14px;
+		border-radius: 99px;
+		background: rgba(255, 255, 255, 0.75);
+	}
+	.status.done::before {
+		content: '● ';
+		color: #2f9e62;
+	}
+	.status.wait::before {
+		content: '● ';
+		color: #c49a2c;
+	}
+	.status.warn::before {
+		content: '● ';
+		color: var(--color-wax);
+	}
+	.chips {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+		justify-content: center;
+	}
+	.chips span {
+		font-size: 12.5px;
+		padding: 4px 10px;
+		border-radius: 99px;
+		background: rgba(255, 255, 255, 0.6);
+	}
+	.card h2 {
+		font-size: 17px;
+		font-weight: 600;
+		margin: 0 0 12px;
+	}
+	.share {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+	}
+	.share h2 {
+		margin: 0;
+	}
+	.mono {
+		font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+		font-size: 14px;
+	}
+	.hint {
+		font-size: 13px;
+		color: var(--color-ink-faint);
+		text-align: center;
+		margin: 0;
+	}
+	.actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
+		justify-content: center;
+		margin: 18px 0;
+	}
+	.keep p {
+		font-size: 14px;
+		color: var(--color-ink-soft);
+		margin: 0 0 8px;
+		line-height: 1.5;
+	}
+	.keep a,
+	.link {
+		color: var(--color-wax-deep);
+		text-decoration: underline;
+		text-underline-offset: 3px;
+		font-size: 14px;
+	}
+	.saved {
+		text-align: center;
+		color: #2f7a52;
+		margin-top: 14px;
+	}
+	.delete {
+		text-align: center;
+		margin-top: 28px;
+	}
+	.danger {
+		font-size: 14px;
+		color: var(--color-wax-deep);
+		text-decoration: underline;
+		text-underline-offset: 3px;
+	}
+	.edit-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		margin: 6px 0 16px;
+	}
+</style>

@@ -15,6 +15,7 @@ const config = {
 				'font-src': ['self', 'https://fonts.gstatic.com'],
 				'img-src': ['self', 'data:'],
 				'connect-src': ['self'],
+				'media-src': ['self', 'blob:'],
 				'frame-ancestors': ['none'],
 				'base-uri': ['self'],
 				'form-action': ['self']

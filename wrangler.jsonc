@@ -4,10 +4,22 @@
 	"main": ".svelte-kit/cloudflare/_worker.js",
 	"compatibility_date": "2026-12-01",
 	"compatibility_flags": ["nodejs_als"],
+	"workers_dev": true,
+	"routes": [{ "pattern": "letter.ascodelabs.com", "custom_domain": true }],
 	"assets": {
 		"binding": "ASSETS",
 		"directory": ".svelte-kit/cloudflare"
 	},
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "my-letter",
+			"database_id": "e7ffdaa4-37f9-491a-ae69-9afeb8c3f58e",
+			"migrations_dir": "migrations"
+		}
+	],
+	"r2_buckets": [{ "binding": "AUDIO", "bucket_name": "my-letter-audio" }],
+	// Email (send_email binding, MAIL_FROM=hello@letter.ascodelabs.com) is added once the domain is onboarded for Email Sending.
 	"observability": { "enabled": true }
-	// Secrets (set with `wrangler secret put`): SUPABASE_URL, SUPABASE_SECRET_KEY, RATE_LIMIT_SALT
+	// Secrets (wrangler secret put): RATE_LIMIT_SALT
 }

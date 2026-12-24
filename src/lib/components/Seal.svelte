@@ -4,12 +4,14 @@
 		initial?: string | null;
 		locked?: boolean;
 		size?: number;
+		emoji?: string | null;
+		kind?: 'wax' | 'stamp' | 'ribbon' | 'sticker' | 'none';
 	}
-	let { color, initial = null, locked = false, size = 64 }: Props = $props();
+	let { color, initial = null, locked = false, size = 64, emoji = null, kind = 'wax' }: Props = $props();
 </script>
 
 <span
-	class="seal"
+	class={['seal', kind]}
 	style="--c:{color};width:{size}px;height:{size}px;font-size:{size * 0.42}px"
 	aria-hidden="true"
 >
@@ -26,6 +28,8 @@
 		>
 			<rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" />
 		</svg>
+	{:else if emoji}
+		<span class="emo" style="font-size:{size * 0.5}px">{emoji}</span>
 	{:else if initial}
 		{initial}
 	{:else}
@@ -57,5 +61,26 @@
 			inset 0 0 0 6px color-mix(in srgb, var(--c) 90%, white),
 			0 3px 6px rgba(0, 0, 0, 0.25);
 		text-shadow: 0 1px 0 rgba(0, 0, 0, 0.25);
+	}
+	.emo {
+		line-height: 1;
+		text-shadow: none;
+	}
+	.sticker {
+		background: var(--c);
+		box-shadow:
+			0 0 0 3px #fff,
+			0 3px 6px rgba(0, 0, 0, 0.25);
+	}
+	.stamp {
+		border-radius: 3px;
+		background: var(--c);
+		outline: 3px dotted #fff;
+		outline-offset: -4px;
+		box-shadow: 0 2px 4px rgba(0, 0, 0, 0.25);
+	}
+	.ribbon,
+	.none {
+		background: var(--c);
 	}
 </style>

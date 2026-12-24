@@ -1,59 +1,109 @@
 import { error, fail } from '@sveltejs/kit';
-import { REPORT_REASONS } from '$lib/letter';
+import { REPORT_REASONS, parseComment } from '$lib/letter';
 import { verifyPasscode } from '$lib/server/crypto';
-import { fileReport, getBySlug, isBot, recordView, stateOf, toPublic } from '$lib/server/letters';
+import { getDesign } from '$lib/server/designs';
+import { deviceHash } from '$lib/server/device';
+import { cf, db } from '$lib/server/env';
+import {
+	addComment, burn, deleteComment, fileReport, getBySlug, getComment, isBot, isOwner,
+	listComments, recordView, stateOf, toPublic, type LetterRow
+} from '$lib/server/letters';
 import { allow, clientKey } from '$lib/server/rate-limit';
-import { ownedSlugs } from '$lib/server/owner-cookie';
+import { VOICE_GRACE_MS, voiceUrl } from '$lib/server/voice-access';
 import type { Actions, PageServerLoad } from './$types';
 
-export const load: PageServerLoad = async ({ params, request, setHeaders, cookies }) => {
-	setHeaders({ 'cache-control': 'private, no-store' });
-	const row = await getBySlug(params.slug);
-	if (!row)
-		error(404, 'We couldn’t find that letter. The link may be incomplete, or it was deleted.');
+async function load404(slug: string): Promise<LetterRow> {
+	const row = await getBySlug(slug);
+	if (!row) error(404, 'We couldn’t find that letter. The link may be incomplete, or it was deleted.');
+	return row;
+}
 
+/** Deletes a burned letter's voice note once the grace period is over. */
+async function sweepVoice(row: LetterRow) {
+	if (row.burned_at && row.audio_key && row.burned_at + VOICE_GRACE_MS < Date.now()) {
+		await cf().AUDIO.delete(row.audio_key).catch(() => {});
+		await db().prepare('UPDATE letters SET audio_key = NULL, audio_type = NULL, audio_seconds = NULL WHERE id = ?').bind(row.id).run();
+	}
+}
+
+export const load: PageServerLoad = async ({ params, request, setHeaders, cookies, url }) => {
+	setHeaders({ 'cache-control': 'private, no-store' });
+	const row = await load404(params.slug);
 	const state = stateOf(row);
 	const letter = toPublic(row);
-	if (state !== 'ok') return { state, letter, locked: false, body: null };
+	const design = getDesign(letter.design)!;
+	const owner = await isOwner(row, url.searchParams.get('k'), await deviceHash(cookies));
+	const base = { state, letter, design, owner, revealAt: row.reveal_at, locked: false, gated: false, body: null as string | null, voice: null as string | null, comments: [] as Awaited<ReturnType<typeof listComments>> };
+	if (state === 'burned') await sweepVoice(row);
+	if (state !== 'ok') return base;
 
 	const locked = !!row.passcode_hash;
-	const isOwner = ownedSlugs(cookies).includes(row.slug);
-	if (!locked && !isOwner && !isBot(request.headers.get('user-agent'))) await recordView(row);
-	return { state, letter, locked, body: locked ? null : row.body };
+	// Read-once letters are only revealed through the open action, so link previews can't burn them.
+	const gated = !!row.read_once && !owner;
+	const comments = row.is_public ? await listComments(row) : [];
+	if (locked || gated) return { ...base, locked, gated, comments };
+	if (!owner && !isBot(request.headers.get('user-agent'))) await recordView(row);
+	return { ...base, body: row.body, voice: await voiceUrl(row), comments };
 };
 
 export const actions: Actions = {
-	unlock: async ({ params, request, getClientAddress, cookies }) => {
-		const row = await getBySlug(params.slug);
-		if (!row || stateOf(row) !== 'ok') error(404, 'Letter not found');
-		if (!row.passcode_hash) return { body: row.body };
+	/** Opens a passcode-locked and/or read-once letter. */
+	open: async ({ params, request, getClientAddress, cookies }) => {
+		const row = await load404(params.slug);
+		if (stateOf(row) !== 'ok') return fail(410, { openError: 'This letter can no longer be opened.' });
+		const owner = await isOwner(row, null, await deviceHash(cookies));
+		if (row.passcode_hash) {
+			const passcode = String((await request.formData()).get('passcode') ?? '');
+			const key = await clientKey(getClientAddress());
+			if (!(await allow(`unlock:${row.id}:${key}`, 8, 15 * 60)))
+				return fail(429, { openError: 'Too many tries. Please wait a few minutes and try again.' });
+			if (!passcode || !(await verifyPasscode(passcode, row.passcode_hash)))
+				return fail(400, { openError: 'That’s not quite it. Try again?' });
+		}
+		const body = row.body;
+		const voice = await voiceUrl(row);
+		if (!owner) {
+			await recordView(row);
+			if (row.read_once) await burn(row);
+		}
+		return { body, voice };
+	},
 
-		const passcode = String((await request.formData()).get('passcode') ?? '');
+	comment: async ({ params, request, getClientAddress }) => {
+		const row = await load404(params.slug);
+		if (stateOf(row) !== 'ok' || !row.is_public || !row.allow_comments)
+			return fail(403, { commentError: 'Comments are closed.' });
+		const form = await request.formData();
+		if (form.get('website')) return fail(400, { commentError: 'Something went wrong.' });
+		const parsed = parseComment(form);
+		if (!parsed.ok) return fail(400, { commentError: parsed.error });
 		const key = await clientKey(getClientAddress());
-		if (!(await allow(`unlock:${row.id}:${key}`, 8, 15 * 60)))
-			return fail(429, { unlockError: 'Too many tries. Please wait a few minutes and try again.' });
-		if (!passcode || !(await verifyPasscode(passcode, row.passcode_hash)))
-			return fail(400, { unlockError: 'That’s not quite it. Try again?' });
+		if (!(await allow(`comment:${key}`, 6, 10 * 60)) || !(await allow(`comment:${row.id}:${key}`, 3, 60 * 60)))
+			return fail(429, { commentError: 'You’re commenting a lot. Please wait a little.' });
+		await addComment(row, parsed.name, parsed.body, key);
+		return { commented: true };
+	},
 
-		if (!ownedSlugs(cookies).includes(row.slug)) await recordView(row);
-		return { body: row.body };
+	deleteComment: async ({ params, request, cookies }) => {
+		const row = await load404(params.slug);
+		const form = await request.formData();
+		if (!(await isOwner(row, String(form.get('k') ?? '') || null, await deviceHash(cookies)))) error(403, 'Only the writer can remove comments.');
+		await deleteComment(row, String(form.get('id') ?? ''));
+		return { commentDeleted: true };
 	},
 
 	report: async ({ params, request, getClientAddress }) => {
-		const row = await getBySlug(params.slug);
-		if (!row) error(404, 'Letter not found');
+		const row = await load404(params.slug);
 		const form = await request.formData();
 		const reason = String(form.get('reason') ?? '');
 		if (!(reason in REPORT_REASONS)) return fail(400, { reportError: 'Please pick a reason.' });
-		const details =
-			String(form.get('details') ?? '')
-				.trim()
-				.slice(0, 1000) || null;
-
+		const details = String(form.get('details') ?? '').trim().slice(0, 1000) || null;
+		const commentId = String(form.get('commentId') ?? '') || null;
+		if (commentId && !(await getComment(row, commentId))) return fail(404, { reportError: 'That comment is gone.' });
 		const key = await clientKey(getClientAddress());
 		if (!(await allow(`report:${key}`, 10, 60 * 60)))
 			return fail(429, { reportError: 'Too many reports. Please try again later.' });
-		await fileReport(row, reason, details, key);
-		return { reported: true };
+		await fileReport(row, reason, details, key, commentId);
+		return { reported: commentId ?? 'letter' };
 	}
 };

@@ -1,135 +1,287 @@
 import { error } from '@sveltejs/kit';
-import { expiryToDate, type LetterInput, type PublicLetter } from '$lib/letter';
-import { isOccasion, isPaper, isScript } from '$lib/occasions';
-import { db } from './supabase';
+import { expiryToTime, type LetterInput, type PublicLetter } from '$lib/letter';
+import { isOccasion } from '$lib/occasions';
+import { defaultDesignFor, isDesignId, type Sticker } from '$lib/designs/render';
+import { isTrackId } from '$lib/music';
+import { db } from './env';
 import { hashPasscode, newSlug, newToken, safeEqual, sha256 } from './crypto';
-import type { Tables } from './database.types';
 
-export type LetterRow = Tables<'letters'>;
+export interface LetterRow {
+	id: string;
+	slug: string;
+	edit_token_hash: string;
+	device_hash: string | null;
+	user_id: string | null;
+	recipient: string;
+	sender: string | null;
+	greeting: string | null;
+	closing: string | null;
+	occasion: string;
+	design: string;
+	body: string;
+	stickers: string | null;
+	music: string | null;
+	audio_key: string | null;
+	audio_type: string | null;
+	audio_seconds: number | null;
+	passcode_hash: string | null;
+	reveal_at: number | null;
+	expires_at: number | null;
+	read_once: number;
+	burned_at: number | null;
+	is_public: number;
+	allow_comments: number;
+	hidden: number;
+	views: number;
+	first_opened_at: number | null;
+	last_opened_at: number | null;
+	created_at: number;
+	updated_at: number;
+}
+
+const SLUG = /^[A-Za-z0-9]{12,24}$/;
+
+function parseStickersJson(s: string | null): Sticker[] | null {
+	if (!s) return null;
+	try {
+		const v = JSON.parse(s);
+		return Array.isArray(v) ? v : null;
+	} catch {
+		return null;
+	}
+}
 
 export function toPublic(row: LetterRow): PublicLetter {
+	const occasion = isOccasion(row.occasion) ? row.occasion : 'thinking';
 	return {
 		slug: row.slug,
 		recipient: row.recipient,
 		sender: row.sender,
+		greeting: row.greeting ?? 'Dear {name},',
 		closing: row.closing,
-		occasion: isOccasion(row.occasion) ? row.occasion : 'thinking',
-		paper: isPaper(row.paper) ? row.paper : 'ivory',
-		script: isScript(row.script) ? row.script : 'serif',
+		occasion,
+		design: isDesignId(row.design) ? row.design : defaultDesignFor(occasion),
+		stickers: parseStickersJson(row.stickers),
+		music: row.music && isTrackId(row.music) ? row.music : null,
+		voiceSeconds: row.audio_key ? row.audio_seconds : null,
+		isPublic: !!row.is_public,
+		allowComments: !!row.is_public && !!row.allow_comments,
+		readOnce: !!row.read_once,
 		createdAt: row.created_at
 	};
 }
 
-export type LetterState = 'ok' | 'expired' | 'hidden';
+export type LetterState = 'ok' | 'scheduled' | 'expired' | 'burned' | 'hidden';
 
-export function stateOf(row: LetterRow, now = new Date()): LetterState {
+export function stateOf(row: LetterRow, now = Date.now()): LetterState {
 	if (row.hidden) return 'hidden';
-	if (row.expires_at && new Date(row.expires_at) <= now) return 'expired';
+	if (row.burned_at) return 'burned';
+	if (row.expires_at && row.expires_at <= now) return 'expired';
+	if (row.reveal_at && row.reveal_at > now) return 'scheduled';
 	return 'ok';
 }
 
 export async function getBySlug(slug: string): Promise<LetterRow | null> {
-	if (!/^[A-Za-z0-9]{12,24}$/.test(slug)) return null;
-	const { data, error: err } = await db()
-		.from('letters')
-		.select('*')
-		.eq('slug', slug)
-		.maybeSingle();
-	if (err) {
-		console.error('getBySlug', err.message);
-		error(503, 'We couldn’t reach the letterbox. Please try again in a moment.');
-	}
-	return data;
+	if (!SLUG.test(slug)) return null;
+	return db().prepare('SELECT * FROM letters WHERE slug = ?').bind(slug).first<LetterRow>();
 }
 
-/** Loads a letter and checks the private edit token. Throws 404 on any mismatch. */
-export async function getForOwner(slug: string, token: string | null): Promise<LetterRow> {
+/** True when the request comes from whoever wrote the letter (edit token or this device). */
+export async function isOwner(row: LetterRow, token: string | null, device: string | null): Promise<boolean> {
+	if (token && safeEqual(await sha256(token), row.edit_token_hash)) return true;
+	return !!device && !!row.device_hash && safeEqual(device, row.device_hash);
+}
+
+/** Loads a letter for its owner. Throws 404 on any mismatch. */
+export async function getForOwner(slug: string, token: string | null, device: string | null): Promise<LetterRow> {
 	const row = await getBySlug(slug);
-	if (!row || !token || !safeEqual(await sha256(token), row.edit_token_hash))
-		error(404, 'Letter not found');
+	if (!row || !(await isOwner(row, token, device))) error(404, 'Letter not found');
 	return row;
 }
 
-export async function createLetter(input: LetterInput, creatorKey: string) {
+export async function listForDevice(device: string): Promise<LetterRow[]> {
+	const { results } = await db()
+		.prepare('SELECT * FROM letters WHERE device_hash = ? ORDER BY created_at DESC LIMIT 200')
+		.bind(device)
+		.all<LetterRow>();
+	return results;
+}
+
+export async function listPublic(limit = 24, before?: number): Promise<LetterRow[]> {
+	const { results } = await db()
+		.prepare(
+			`SELECT * FROM letters WHERE is_public = 1 AND hidden = 0 AND burned_at IS NULL
+			 AND (reveal_at IS NULL OR reveal_at <= ?1) AND (expires_at IS NULL OR expires_at > ?1)
+			 AND created_at < ?2 ORDER BY created_at DESC LIMIT ?3`
+		)
+		.bind(Date.now(), before ?? Date.now() + 1, limit)
+		.all<LetterRow>();
+	return results;
+}
+
+export interface AudioInfo {
+	key: string;
+	type: string;
+	seconds: number;
+}
+
+export async function createLetter(input: LetterInput, device: string, audio: AudioInfo | null) {
 	const token = newToken();
-	const base = {
-		edit_token_hash: await sha256(token),
-		recipient: input.recipient,
-		sender: input.sender,
-		closing: input.closing,
-		occasion: input.occasion,
-		paper: input.paper,
-		script: input.script,
-		body: input.body,
-		passcode_hash: input.passcode ? await hashPasscode(input.passcode) : null,
-		expires_at: expiryToDate(input.expiry ?? 'never')?.toISOString() ?? null,
-		creator_key: creatorKey
-	};
+	const now = Date.now();
+	const id = crypto.randomUUID();
+	const passcodeHash = input.passcode ? await hashPasscode(input.passcode) : null;
+	const revealAt = input.revealAt ?? null;
+	const expiresAt = expiryToTime(input.expiry ?? 'never', revealAt ?? now);
 	for (let attempt = 0; attempt < 3; attempt++) {
 		const slug = newSlug();
-		const { error: err } = await db()
-			.from('letters')
-			.insert({ ...base, slug });
-		if (!err) return { slug, token };
-		if (err.code !== '23505') {
-			console.error('createLetter', err.message);
-			break;
+		try {
+			await db()
+				.prepare(
+					`INSERT INTO letters (id, slug, edit_token_hash, device_hash, recipient, sender, greeting, closing,
+					 occasion, design, body, stickers, music, audio_key, audio_type, audio_seconds, passcode_hash,
+					 reveal_at, expires_at, read_once, is_public, allow_comments, created_at, updated_at)
+					 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+				)
+				.bind(
+					id, slug, await sha256(token), device, input.recipient, input.sender, input.greeting,
+					input.closing, input.occasion, input.design, input.body,
+					input.stickers ? JSON.stringify(input.stickers) : null, input.music,
+					audio?.key ?? null, audio?.type ?? null, audio?.seconds ?? null, passcodeHash, revealAt,
+					expiresAt, input.readOnce ? 1 : 0, input.isPublic ? 1 : 0, input.allowComments ? 1 : 0, now, now
+				)
+				.run();
+			return { slug, token };
+		} catch (e) {
+			if (!String(e).includes('UNIQUE')) {
+				console.error('createLetter', e);
+				break;
+			}
 		}
 	}
 	error(503, 'We couldn’t save your letter. Please try again.');
 }
 
-export async function updateLetter(row: LetterRow, input: LetterInput) {
-	const patch: Partial<LetterRow> = {
-		recipient: input.recipient,
-		sender: input.sender,
-		closing: input.closing,
-		occasion: input.occasion,
-		paper: input.paper,
-		script: input.script,
-		body: input.body,
-		updated_at: new Date().toISOString()
+export async function updateLetter(
+	row: LetterRow,
+	input: LetterInput,
+	audio: AudioInfo | null | undefined
+) {
+	const now = Date.now();
+	const sets: string[] = [];
+	const vals: unknown[] = [];
+	const set = (col: string, v: unknown) => {
+		sets.push(`${col} = ?`);
+		vals.push(v);
 	};
-	if (input.passcode !== undefined)
-		patch.passcode_hash = input.passcode ? await hashPasscode(input.passcode) : null;
-	if (input.expiry !== undefined)
-		patch.expires_at = expiryToDate(input.expiry)?.toISOString() ?? null;
-	const { error: err } = await db().from('letters').update(patch).eq('id', row.id);
-	if (err) {
-		console.error('updateLetter', err.message);
-		error(503, 'We couldn’t save your changes. Please try again.');
+	set('recipient', input.recipient);
+	set('sender', input.sender);
+	set('greeting', input.greeting);
+	set('closing', input.closing);
+	set('occasion', input.occasion);
+	set('design', input.design);
+	set('body', input.body);
+	set('stickers', input.stickers ? JSON.stringify(input.stickers) : null);
+	set('music', input.music);
+	set('read_once', input.readOnce ? 1 : 0);
+	set('is_public', input.isPublic ? 1 : 0);
+	set('allow_comments', input.allowComments ? 1 : 0);
+	if (input.passcode !== undefined) set('passcode_hash', input.passcode ? await hashPasscode(input.passcode) : null);
+	if (input.isPublic) set('passcode_hash', null);
+	const revealAt = input.revealAt === undefined ? row.reveal_at : input.revealAt;
+	if (input.revealAt !== undefined) set('reveal_at', input.revealAt);
+	if (input.expiry !== undefined) set('expires_at', expiryToTime(input.expiry, revealAt ?? now));
+	if (audio !== undefined) {
+		set('audio_key', audio?.key ?? null);
+		set('audio_type', audio?.type ?? null);
+		set('audio_seconds', audio?.seconds ?? null);
 	}
+	set('updated_at', now);
+	await db()
+		.prepare(`UPDATE letters SET ${sets.join(', ')} WHERE id = ?`)
+		.bind(...vals, row.id)
+		.run();
 }
 
 export async function deleteLetter(row: LetterRow) {
-	const { error: err } = await db().from('letters').delete().eq('id', row.id);
-	if (err) {
-		console.error('deleteLetter', err.message);
-		error(503, 'We couldn’t delete the letter. Please try again.');
-	}
+	await db().prepare('DELETE FROM letters WHERE id = ?').bind(row.id).run();
 }
 
 export async function recordView(row: LetterRow) {
-	const { error: err } = await db().rpc('record_view', { p_id: row.id });
-	if (err) console.error('record_view', err.message);
+	const now = Date.now();
+	await db()
+		.prepare(
+			'UPDATE letters SET views = views + 1, first_opened_at = COALESCE(first_opened_at, ?), last_opened_at = ? WHERE id = ?'
+		)
+		.bind(now, now, row.id)
+		.run();
 }
 
-export async function fileReport(
-	row: LetterRow,
-	reason: string,
-	details: string | null,
-	reporter: string
-) {
-	const { error: err } = await db().rpc('file_report', {
-		p_id: row.id,
-		p_reason: reason,
-		p_details: details ?? '',
-		p_reporter: reporter
-	});
-	if (err) {
-		console.error('file_report', err.message);
-		error(503, 'We couldn’t send the report. Please try again.');
-	}
+/** Read-once letters: wipe the words and the voice note once they have been read. */
+export async function burn(row: LetterRow) {
+	await db()
+		.prepare(
+			"UPDATE letters SET burned_at = ?, body = '', audio_key = NULL, audio_type = NULL, audio_seconds = NULL WHERE id = ? AND burned_at IS NULL"
+		)
+		.bind(Date.now(), row.id)
+		.run();
+}
+
+export async function fileReport(row: LetterRow, reason: string, details: string | null, reporter: string, commentId: string | null = null) {
+	const now = Date.now();
+	await db().batch([
+		db()
+			.prepare(
+				'INSERT OR IGNORE INTO reports (letter_id, comment_id, reason, details, reporter_key, created_at) VALUES (?,?,?,?,?,?)'
+			)
+			.bind(row.id, commentId, reason, details, reporter, now),
+		// Auto-hide after 3 distinct reports; a person can review later.
+		commentId
+			? db()
+					.prepare(
+						'UPDATE comments SET hidden = 1 WHERE id = ? AND (SELECT COUNT(*) FROM reports WHERE comment_id = ?) >= 3'
+					)
+					.bind(commentId, commentId)
+			: db()
+					.prepare(
+						'UPDATE letters SET hidden = 1 WHERE id = ? AND (SELECT COUNT(*) FROM reports WHERE letter_id = ? AND comment_id IS NULL) >= 3'
+					)
+					.bind(row.id, row.id)
+	]);
+}
+
+// ---- comments (public letters) ----
+
+export interface CommentRow {
+	id: string;
+	letter_id: string;
+	author_name: string | null;
+	body: string;
+	author_key: string;
+	hidden: number;
+	created_at: number;
+}
+
+export async function listComments(row: LetterRow): Promise<{ id: string; name: string | null; body: string; createdAt: number }[]> {
+	const { results } = await db()
+		.prepare('SELECT * FROM comments WHERE letter_id = ? AND hidden = 0 ORDER BY created_at ASC LIMIT 300')
+		.bind(row.id)
+		.all<CommentRow>();
+	return results.map((c) => ({ id: c.id, name: c.author_name, body: c.body, createdAt: c.created_at }));
+}
+
+export async function addComment(row: LetterRow, name: string | null, body: string, authorKey: string) {
+	await db()
+		.prepare('INSERT INTO comments (id, letter_id, author_name, body, author_key, created_at) VALUES (?,?,?,?,?,?)')
+		.bind(crypto.randomUUID(), row.id, name, body, authorKey, Date.now())
+		.run();
+}
+
+export async function getComment(row: LetterRow, id: string): Promise<CommentRow | null> {
+	return db().prepare('SELECT * FROM comments WHERE id = ? AND letter_id = ?').bind(id, row.id).first<CommentRow>();
+}
+
+export async function deleteComment(row: LetterRow, id: string) {
+	await db().prepare('DELETE FROM comments WHERE id = ? AND letter_id = ?').bind(id, row.id).run();
 }
 
 const BOT_UA =

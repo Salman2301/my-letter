@@ -1,143 +1,200 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Browser, type Page } from '@playwright/test';
+import { shot as boardShot } from './vibeboard';
 
 const SHOTS = process.env.SHOTS_DIR;
 
+/** A named screen: goes on the vibeboard board, and to SHOTS_DIR when it is set. */
 async function shot(page: Page, name: string) {
+	await boardShot(page, test.info(), name);
 	if (SHOTS)
-		await page.screenshot({
-			path: `${SHOTS}/${test.info().project.name}-${name}.png`,
-			fullPage: true
-		});
+		await page.screenshot({ path: `${SHOTS}/${test.info().project.name}-${name}.png`, fullPage: true });
 }
 
-async function writeLetter(
-	page: Page,
-	opts: { recipient: string; body: string; passcode?: string }
-) {
-	await page.goto('/write?occasion=thanks');
+async function noOverflow(page: Page) {
+	expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
+}
+
+interface WriteOpts {
+	recipient: string;
+	body: string;
+	occasion?: string;
+	passcode?: string;
+	readOnce?: boolean;
+	open?: boolean;
+	revealInMinutes?: number;
+	sticker?: boolean;
+	music?: boolean;
+	screens?: boolean;
+}
+
+async function writeLetter(page: Page, o: WriteOpts) {
+	await page.goto(`/write?occasion=${o.occasion ?? 'thanks'}`);
 	await page.evaluate(() => localStorage.clear());
 	await page.reload({ waitUntil: 'networkidle' });
-	await page.getByLabel('Dear…').fill(opts.recipient);
-	await page.getByLabel('Your letter').fill(opts.body);
-	await page.getByRole('button', { name: /What it changed for you/ }).click();
-	await page.keyboard.type('smile more.');
-	await page.getByLabel(/Your name/).fill('Playwright');
-	const kraft = page.getByRole('button', { name: 'Kraft paper' });
+	const to = page.getByPlaceholder('their name');
+	// Wait for hydration: typing must update the live greeting.
 	await expect(async () => {
-		await kraft.click();
-		await expect(kraft).toHaveAttribute('aria-pressed', 'true', { timeout: 500 });
+		await to.fill(o.recipient);
+		await expect(page.getByLabel('Greeting')).toHaveValue(new RegExp(o.recipient), { timeout: 500 });
 	}).toPass();
-	if (opts.passcode) {
-		await page.getByLabel('Lock it with a passcode').check();
-		await page.getByRole('textbox', { name: 'Passcode' }).fill(opts.passcode);
+	await page.getByRole('textbox', { name: 'Your letter' }).fill(o.body);
+	await page.getByLabel('Your name').fill('Playwright');
+	await page.locator('.strip .tile').nth(1).click();
+	if (o.sticker) {
+		await page.getByRole('tab', { name: /Stickers/ }).click();
+		await page.getByRole('button', { name: 'Add 😘' }).click();
 	}
-	const overflow = await page.evaluate(
-		() => document.documentElement.scrollWidth > window.innerWidth
-	);
-	expect(overflow).toBe(false);
-	await shot(page, 'write');
+	if (o.music) {
+		await page.getByRole('tab', { name: /Music/ }).click();
+		await page.locator('.panel input[type=radio]').nth(1).check({ force: true });
+	}
+	if (o.passcode) {
+		await page.getByText('Passcode', { exact: true }).click();
+		await page.getByRole('textbox', { name: 'Passcode' }).fill(o.passcode);
+	}
+	if (o.open) await page.getByText('Open letter', { exact: true }).click();
+	if (o.revealInMinutes) {
+		await page.getByText('On a date', { exact: true }).click();
+		const d = new Date(Date.now() + o.revealInMinutes * 60_000);
+		const pad = (n: number) => String(n).padStart(2, '0');
+		await page.getByLabel('Opens on').fill(`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`);
+	}
+	if (o.readOnce) await page.getByLabel(/Read once/).check();
+	await noOverflow(page);
+	if (o.screens) await shot(page, 'write');
 	await page.getByRole('button', { name: 'Seal & get link' }).click();
 	await expect(page).toHaveURL(/\/e\/[A-Za-z0-9]+\?k=/);
-	await expect(
-		page.getByRole('heading', { name: `Your letter to ${opts.recipient} is ready` })
-	).toBeVisible();
+	await expect(page.getByRole('heading', { name: `Your letter to ${o.recipient} is ready` })).toBeVisible();
 	const shareUrl = await page.getByLabel('Share link').inputValue();
 	return { shareUrl, manageUrl: page.url() };
+}
+
+async function asReader(browser: Browser) {
+	const ctx = await browser.newContext({ userAgent: 'Mozilla/5.0 (recipient test)', viewport: { width: 390, height: 844 } });
+	return { ctx, page: await ctx.newPage() };
 }
 
 async function deleteLetter(page: Page, manageUrl: string) {
 	await page.goto(manageUrl);
 	page.once('dialog', (d) => d.accept());
 	await page.getByRole('button', { name: 'Delete letter' }).click();
-	await expect(page).toHaveURL(/\/\?deleted=1/);
+	await expect(page).toHaveURL(/\/letters\?deleted=1/);
 }
 
-test('landing page shows occasions and opens the example', async ({ page }) => {
+test('landing page loads and leads to writing', async ({ page }) => {
 	await page.goto('/');
-	await expect(page.getByRole('heading', { level: 1 })).toContainText(
-		'Say what you’ve been meaning'
-	);
-	await expect(page.getByRole('link', { name: /I’m sorry/ })).toBeVisible();
+	await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+	await noOverflow(page);
 	await shot(page, 'landing');
-	await page.getByRole('button', { name: 'Open an example' }).click();
-	await expect(page.getByText('So, thank you. For showing up.')).toBeVisible();
-	// No horizontal scroll at any width.
-	const overflow = await page.evaluate(
-		() => document.documentElement.scrollWidth > window.innerWidth
-	);
-	expect(overflow).toBe(false);
+	await page.getByRole('link', { name: /write a letter/i }).first().click();
+	await expect(page).toHaveURL(/\/write/);
 });
 
-test('write, share, open and delete a letter', async ({ page, browser }) => {
+test('write with stickers and music, share, open, edit and delete', async ({ page, browser }) => {
 	const { shareUrl, manageUrl } = await writeLetter(page, {
 		recipient: 'Ada',
-		body: 'Thank you for everything.\n\nIt meant <b>a lot</b>.'
+		body: 'Thank you for everything.\n\nIt meant <b>a lot</b>.',
+		sticker: true,
+		music: true,
+		screens: true
 	});
 	await shot(page, 'manage');
-	await expect(page.getByText('Not opened yet')).toBeVisible();
+	await expect(page.getByText('Not opened yet.')).toBeVisible();
 
-	// Recipient opens it in a fresh context (no owner cookie).
-	const ctx = await browser.newContext({ userAgent: 'Mozilla/5.0 (recipient test)' });
-	const reader = await ctx.newPage();
-	await reader.goto(shareUrl);
-	await expect(reader.getByText('Playwright wrote you a letter')).toBeVisible();
-	await expect(reader.locator('meta[property="og:image"]')).toHaveAttribute(
-		'content',
-		/\/og\/kraft\.png$/
-	);
-	await shot(reader, 'envelope');
-	await reader.getByRole('button', { name: 'Open your letter' }).click();
-	await expect(reader.getByText('Dear Ada,')).toBeVisible();
-	await expect(reader.getByText('It meant <b>a lot</b>.')).toBeVisible(); // rendered as text, not HTML
-	await expect(reader.getByText('Because of you, I smile more.')).toBeVisible();
-	await expect(reader.getByRole('link', { name: 'Write back to Playwright' })).toBeVisible();
-	await shot(reader, 'letter');
-	const overflow = await reader.evaluate(
-		() => document.documentElement.scrollWidth > window.innerWidth
-	);
-	expect(overflow).toBe(false);
-	await ctx.close();
+	const r = await asReader(browser);
+	await r.page.goto(shareUrl);
+	await expect(r.page.getByText('Playwright wrote you a letter')).toBeVisible();
+	await shot(r.page, 'envelope');
+	await r.page.getByRole('button', { name: 'Open your letter' }).click();
+	await expect(r.page.getByText('Thank you for everything.')).toBeVisible();
+	await expect(r.page.getByText('It meant <b>a lot</b>.')).toBeVisible(); // text, never HTML
+	await expect(r.page.getByRole('link', { name: 'Write back to Playwright' })).toBeVisible();
+	await expect(r.page.getByText('😘')).toBeVisible();
+	await shot(r.page, 'letter');
+	await noOverflow(r.page);
+	await r.ctx.close();
 
 	await page.goto(manageUrl);
-	await expect(page.getByText('Opened')).toBeVisible();
-
-	// Edit
+	await expect(page.getByText(/Opened once/)).toBeVisible();
 	await page.getByRole('button', { name: 'Edit letter' }).click();
-	await page.getByLabel('Your letter').fill('Edited body.');
+	await page.getByRole('textbox', { name: 'Your letter' }).fill('Edited body.');
 	await page.getByRole('button', { name: 'Save changes' }).click();
 	await expect(page.getByText('Changes saved.')).toBeVisible();
-	await expect(page.getByText('Edited body.')).toBeVisible();
+
+	await page.goto('/letters');
+	await expect(page.getByRole('heading', { name: 'To Ada' })).toBeVisible();
+	await shot(page, 'my-letters');
 
 	await deleteLetter(page, manageUrl);
-	const gone = await page.goto(shareUrl);
-	expect(gone?.status()).toBe(404);
+	expect((await page.goto(shareUrl))?.status()).toBe(404);
 });
 
 test('passcode-protected letter', async ({ page, browser }) => {
-	const { shareUrl, manageUrl } = await writeLetter(page, {
-		recipient: 'Grace',
-		body: 'A secret thank-you.',
-		passcode: 'blue door'
-	});
-	const ctx = await browser.newContext();
-	const reader = await ctx.newPage();
-	await reader.goto(shareUrl);
-	await expect(reader.getByText('A secret thank-you.')).toHaveCount(0);
-	expect(await reader.content()).not.toContain('A secret thank-you.');
-	await reader.getByLabel(/locked/).fill('wrong');
-	await reader.getByRole('button', { name: 'Unlock' }).click();
-	await expect(reader.getByRole('alert')).toContainText('not quite');
-	await reader.getByLabel(/locked/).fill('blue door');
-	await reader.getByRole('button', { name: 'Unlock' }).click();
-	await expect(reader.getByText('A secret thank-you.')).toBeVisible();
-	await ctx.close();
+	const { shareUrl, manageUrl } = await writeLetter(page, { recipient: 'Grace', body: 'A secret thank-you.', passcode: 'blue door' });
+	const r = await asReader(browser);
+	await r.page.goto(shareUrl);
+	expect(await r.page.content()).not.toContain('A secret thank-you.');
+	await shot(r.page, 'locked-letter');
+	await r.page.getByLabel(/locked/).fill('wrong');
+	await r.page.getByRole('button', { name: 'Unlock' }).click();
+	await expect(r.page.getByRole('alert')).toContainText('not quite');
+	await r.page.getByLabel(/locked/).fill('blue door');
+	await r.page.getByRole('button', { name: 'Unlock' }).click();
+	await expect(r.page.getByText('A secret thank-you.')).toBeVisible();
+	await r.ctx.close();
 	await deleteLetter(page, manageUrl);
 });
 
-test('og image, bad links and owner page protection', async ({ request }) => {
-	const home = await request.get('/og/home.png');
-	expect(home.status()).toBe(200);
-	expect(home.headers()['content-type']).toBe('image/png');
+test('read-once letter vanishes after it is read', async ({ page, browser }) => {
+	const { shareUrl, manageUrl } = await writeLetter(page, { recipient: 'Lin', body: 'Only for this moment.', readOnce: true });
+	const r = await asReader(browser);
+	await r.page.goto(shareUrl);
+	expect(await r.page.content()).not.toContain('Only for this moment.');
+	await expect(r.page.getByText('This letter can be read only once.')).toBeVisible();
+	await r.page.getByRole('button', { name: 'I’m ready, open it' }).click();
+	await expect(r.page.getByText('Only for this moment.')).toBeVisible();
+	await r.page.reload();
+	await expect(r.page.getByRole('heading', { name: 'This letter has been read' })).toBeVisible();
+	await r.ctx.close();
+	await page.goto(manageUrl);
+	await expect(page.getByText(/The words are gone now/)).toBeVisible();
+	await deleteLetter(page, manageUrl);
+});
+
+test('scheduled letter stays sealed until its date', async ({ page, browser }) => {
+	const { shareUrl, manageUrl } = await writeLetter(page, { recipient: 'Mo', body: 'Happy birthday, in advance!', occasion: 'birthday', revealInMinutes: 60 * 24 * 3 });
+	await expect(page.getByText(/Sealed until/)).toBeVisible();
+	const r = await asReader(browser);
+	await r.page.goto(shareUrl);
+	await expect(r.page.getByRole('timer')).toBeVisible();
+	expect(await r.page.content()).not.toContain('Happy birthday, in advance!');
+	await shot(r.page, 'scheduled-letter');
+	await r.ctx.close();
+	await deleteLetter(page, manageUrl);
+});
+
+test('open letter with comments and share buttons', async ({ page, browser }) => {
+	const { shareUrl, manageUrl } = await writeLetter(page, { recipient: 'my old school', body: 'Thank you to every teacher who stayed late.', occasion: 'teacher', open: true });
+	await expect(page.getByRole('link', { name: /LinkedIn/ })).toBeVisible();
+	const r = await asReader(browser);
+	await r.page.goto(shareUrl);
+	await r.page.getByRole('button', { name: 'Open your letter' }).click();
+	await expect(r.page.getByRole('link', { name: /X/ }).first()).toHaveAttribute('href', /x\.com\/intent/);
+	await r.page.getByLabel('Your note').fill('This made me cry. Thank you.');
+	await r.page.getByLabel(/Your name/).fill('Ravi');
+	await r.page.getByRole('button', { name: 'Post' }).click();
+	await expect(r.page.getByText('This made me cry. Thank you.')).toBeVisible();
+	await shot(r.page, 'open-letter');
+	await r.ctx.close();
+	await page.goto('/open');
+	await expect(page.getByRole('heading', { name: 'To my old school' })).toBeVisible();
+	await deleteLetter(page, manageUrl);
+});
+
+test('designs api, music, bad links and owner page protection', async ({ request }) => {
+	expect((await request.get('/api/designs/nope')).status()).toBe(404);
+	const music = await request.get('/music/vadodora.mp3', { headers: { range: 'bytes=0-99' } });
+	expect(music.status()).toBe(206);
 	expect((await request.get('/l/doesnotexist123')).status()).toBe(404);
 	expect((await request.get('/l/../../etc')).status()).toBe(404);
 	expect((await request.get('/e/doesnotexist123?k=nope')).status()).toBe(404);

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { cleanBody, expiryToDate, parseLetterForm, toParagraphs } from './letter';
+import { cleanBody, expiryToTime, fillGreeting, parseLetterForm, parseStickers, toParagraphs } from './letter';
+import { designsFor } from './designs/render';
 
 function fd(o: Record<string, string>) {
 	const f = new FormData();
@@ -22,11 +23,27 @@ describe('toParagraphs', () => {
 	});
 });
 
-describe('expiryToDate', () => {
+describe('expiryToTime', () => {
 	it('returns null for never and adds days otherwise', () => {
-		const now = new Date('2026-01-01T00:00:00Z');
-		expect(expiryToDate('never', now)).toBeNull();
-		expect(expiryToDate('7', now)?.toISOString()).toBe('2026-01-08T00:00:00.000Z');
+		const from = Date.parse('2026-01-01T00:00:00Z');
+		expect(expiryToTime('never', from)).toBeNull();
+		expect(new Date(expiryToTime('7', from)!).toISOString()).toBe('2026-01-08T00:00:00.000Z');
+	});
+});
+
+describe('fillGreeting', () => {
+	it('puts the name into the template', () => {
+		expect(fillGreeting('Happy Diwali, {name}!', 'Asha')).toBe('Happy Diwali, Asha!');
+	});
+});
+
+describe('parseStickers', () => {
+	it('keeps emoji and design refs, clamps positions and rejects markup', () => {
+		expect(parseStickers('design')).toBeNull();
+		expect(parseStickers('[{"emoji":"😘","x":120,"y":-5,"size":200}]')).toEqual([{ emoji: '😘', x: 100, y: 0, size: 80, rotate: 0, style: 'diecut' }]);
+		expect(parseStickers('[{"ref":1,"x":5,"y":5,"size":30}]')).toEqual([{ ref: 1, x: 5, y: 5, size: 30, rotate: 0, style: 'diecut' }]);
+		expect(parseStickers('[{"emoji":"<img>","x":1,"y":1,"size":30}]')).toBe('invalid');
+		expect(parseStickers('[{"svg":"<svg/>","x":1,"y":1,"size":30}]')).toBe('invalid');
 	});
 });
 
@@ -36,7 +53,8 @@ describe('parseLetterForm', () => {
 		expect(r.ok).toBe(true);
 		if (r.ok) {
 			expect(r.value.recipient).toBe('Sam');
-			expect(r.value.paper).toBe('sage');
+			expect(r.value.design).toBe(designsFor('thanks')[0].id);
+			expect(r.value.greeting).toContain('{name}');
 			expect(r.value.passcode).toBeNull();
 			expect(r.value.expiry).toBe('never');
 		}
@@ -46,15 +64,31 @@ describe('parseLetterForm', () => {
 		expect(r.ok).toBe(false);
 		if (!r.ok) expect(Object.keys(r.errors).sort()).toEqual(['body', 'passcode', 'recipient']);
 	});
-	it('ignores unknown occasion/paper values', () => {
-		const r = parseLetterForm(fd({ recipient: 'A', body: 'B', occasion: 'evil', paper: 'x' }));
+	it('ignores unknown occasion/design/music values', () => {
+		const r = parseLetterForm(fd({ recipient: 'A', body: 'B', occasion: 'evil', design: 'x', music: 'nope' }));
 		expect(r.ok && r.value.occasion).toBe('thinking');
-		expect(r.ok && r.value.paper).toBe('midnight');
+		expect(r.ok && r.value.design).toBe(designsFor('thinking')[0].id);
+		expect(r.ok && r.value.music).toBeNull();
+	});
+	it('open letters cannot be read-once or passcode-locked', () => {
+		const r = parseLetterForm(fd({ recipient: 'A', body: 'B', isPublic: 'on', readOnce: 'on', passcode: 'secret', allowComments: 'on' }));
+		expect(r.ok && r.value.isPublic).toBe(true);
+		expect(r.ok && r.value.readOnce).toBe(false);
+		expect(r.ok && r.value.passcode).toBeNull();
+		expect(r.ok && r.value.allowComments).toBe(true);
+	});
+	it('validates the reveal time', () => {
+		const now = Date.parse('2026-06-01T00:00:00Z');
+		const past = parseLetterForm(fd({ recipient: 'A', body: 'B', revealAt: '2026-05-01T00:00:00Z' }), 'create', now);
+		expect(past.ok).toBe(false);
+		const ok = parseLetterForm(fd({ recipient: 'A', body: 'B', revealAt: '2026-07-01T09:00:00Z' }), 'create', now);
+		expect(ok.ok && ok.value.revealAt).toBe(Date.parse('2026-07-01T09:00:00Z'));
 	});
 	it('in edit mode keeps passcode/expiry unless changed', () => {
-		const keep = parseLetterForm(fd({ recipient: 'A', body: 'B', expiry: 'keep' }), 'edit');
+		const keep = parseLetterForm(fd({ recipient: 'A', body: 'B', expiry: 'keep', revealAt: 'keep' }), 'edit');
 		expect(keep.ok && keep.value.passcode).toBeUndefined();
 		expect(keep.ok && keep.value.expiry).toBeUndefined();
+		expect(keep.ok && keep.value.revealAt).toBeUndefined();
 		const remove = parseLetterForm(fd({ recipient: 'A', body: 'B', removePasscode: 'on' }), 'edit');
 		expect(remove.ok && remove.value.passcode).toBeNull();
 	});

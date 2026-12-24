@@ -1,0 +1,187 @@
+// vibeboard-helper v3
+// vibeboard: Playwright helpers for the board. A screen is an attachment named "vibeboard:<screen>".
+//   await shot(page, testInfo, "checkout-coupon");   or   await shot(page, "checkout-coupon");
+// Under vibeboard the runtime the daemon ships (VIBEBOARD_SHOT_RUNTIME) takes the shot: from the top of the page,
+// dev overlays hidden, an app's scrolling main area unrolled, with an element map; "open a screen to test it"
+// stops at the shot there.
+// Sign-in and role variants: a flow signs in as one role, and vibeboard can run it as the screen's other roles
+// too (their sign-in under this role's env names, VIBEBOARD_ROLE set to the role it runs as).
+//   await signIn(page, "member", async (page, { email, password }) => { ...the app's own login steps... });
+//   await expectAccess(page, page.getByRole("heading", { name: "Billing" }));   right before the screen's shot
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { test, type BrowserContext, type Locator, type Page, type TestInfo } from "@playwright/test";
+
+type Shoot = (page: Page, testInfo: TestInfo, name: string, opts: { fullPage: boolean }) => Promise<void>;
+
+export async function shot(page: Page, testInfoOrName: TestInfo | string, maybeName?: string, opts: { fullPage?: boolean } = {}): Promise<void> {
+  const testInfo = typeof testInfoOrName === "string" ? test.info() : testInfoOrName;
+  const name = typeof testInfoOrName === "string" ? testInfoOrName : maybeName;
+  if (!name) throw new Error("shot() needs a screen name");
+  const fullPage = opts.fullPage ?? true;
+  const runtime = await shotRuntime();
+  // The whole shot, picture and map from one state of the page.
+  if (runtime?.capture) return runtime.capture(page, testInfo, name, { fullPage });
+  // An older runtime, or none: the picture here, then the map.
+  // Opening a screen to test it (VIBEBOARD_OPEN_AT): the screens on the way there need no picture.
+  if (!process.env.VIBEBOARD_OPEN_AT) {
+    await page.waitForLoadState("networkidle").catch(() => {});
+    await page.evaluate(() => document.fonts.ready);
+    const file = testInfo.outputPath(`vibeboard-${name}.png`);
+    await page.screenshot({ path: file, fullPage, animations: "disabled", caret: "hide" });
+    await testInfo.attach(`vibeboard:${name}`, { path: file, contentType: "image/png" });
+  }
+  try {
+    await runtime?.captureMap?.(page, testInfo, name, { fullPage });
+  } catch {
+    // The map is extra: a shot without one is still a shot.
+  }
+}
+
+async function shotRuntime(): Promise<{ capture?: Shoot; captureMap?: Shoot } | null> {
+  const runtime = process.env.VIBEBOARD_SHOT_RUNTIME;
+  if (!runtime) return null;
+  try {
+    return await import(pathToFileURL(runtime).href);
+  } catch {
+    return null;
+  }
+}
+
+/** A role's sign-in, read from <ROLE>_EMAIL and <ROLE>_PASSWORD ("member" reads MEMBER_EMAIL, MEMBER_PASSWORD). */
+export interface Credentials {
+  email: string;
+  password: string;
+}
+
+type StorageState = Awaited<ReturnType<BrowserContext["storageState"]>>;
+interface SavedSignIn {
+  /** The page login landed on. */
+  url: string;
+  state: StorageState;
+}
+
+/**
+ * Sign in as `role`, the role this flow is written for, with the app's own login steps. Under vibeboard the first
+ * flow of a run to sign in as a role runs `login` and keeps the signed-in state (VIBEBOARD_AUTH_DIR); the next ones
+ * start from it, on the page login landed on, and log in again when the app no longer takes it. Outside vibeboard it
+ * always runs `login`.
+ */
+export async function signIn(page: Page, role: string, login: (page: Page, creds: Credentials) => Promise<void>): Promise<void> {
+  const prefix = role.toUpperCase().replace(/-/g, "_");
+  const email = process.env[`${prefix}_EMAIL`];
+  const password = process.env[`${prefix}_PASSWORD`];
+  if (!email || !password) throw new Error(`signIn("${role}") needs ${prefix}_EMAIL and ${prefix}_PASSWORD (vibeboard passes the sign-in saved for the role)`);
+  // A role variant run signs in as VIBEBOARD_ROLE (its credentials under this role's names): kept under that role.
+  const dir = process.env.VIBEBOARD_AUTH_DIR;
+  const file = dir ? join(dir, `${(process.env.VIBEBOARD_ROLE || role).replace(/[^a-zA-Z0-9_-]/g, "_")}.json`) : null;
+  const saved = file ? await readSignIn(file) : null;
+  if (saved && (await restoreSignIn(page, saved))) return;
+  // The app no longer takes the kept session (a flow signed out, or it keeps one session per user): log in afresh.
+  if (saved) await forgetSignIn(page, saved);
+  await login(page, { email, password });
+  if (file) await saveSignIn(file, { url: page.url(), state: await page.context().storageState() });
+}
+
+async function readSignIn(file: string): Promise<SavedSignIn | null> {
+  try {
+    const saved = JSON.parse(await readFile(file, "utf8")) as SavedSignIn;
+    return typeof saved?.url === "string" && Array.isArray(saved.state?.cookies) ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+async function saveSignIn(file: string, saved: SavedSignIn): Promise<void> {
+  await mkdir(dirname(file), { recursive: true });
+  // Written whole, then renamed: a flow starting at the same moment never reads half of it.
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  await writeFile(tmp, JSON.stringify(saved));
+  await rename(tmp, file);
+}
+
+/**
+ * The kept state on this page's context: its cookies, its localStorage (set before the app's scripts run), then the
+ * page login landed on. False when the app sent the page elsewhere (its login page, most often): it did not take
+ * the session.
+ */
+async function restoreSignIn(page: Page, saved: SavedSignIn): Promise<boolean> {
+  const context = page.context();
+  if (saved.state.cookies.length) await context.addCookies(saved.state.cookies);
+  for (const { origin, localStorage: items } of saved.state.origins ?? []) {
+    await context.addInitScript(
+      (arg: { origin: string; items: { name: string; value: string }[] }) => {
+        try {
+          // Once per tab: what the app does with these keys afterwards is its own.
+          if (location.origin !== arg.origin || sessionStorage.getItem("vibeboard:signed-in")) return;
+          for (const { name, value } of arg.items) localStorage.setItem(name, value);
+          sessionStorage.setItem("vibeboard:signed-in", "1");
+        } catch {
+          // A page without storage (about:blank) has nothing to restore.
+        }
+      },
+      { origin, items },
+    );
+  }
+  if (!/^https?:/.test(saved.url)) return true;
+  await page.goto(saved.url);
+  // An app redirects a session it rejects on the server, or once its scripts have checked it.
+  await page.waitForLoadState("networkidle", { timeout: 3_000 }).catch(() => {});
+  return new URL(page.url()).pathname === new URL(saved.url).pathname;
+}
+
+/** Drop a kept session the app rejected from this page: its cookies, and the localStorage keys it restored here. */
+async function forgetSignIn(page: Page, saved: SavedSignIn): Promise<void> {
+  await page.context().clearCookies();
+  const origin = /^https?:/.test(page.url()) ? new URL(page.url()).origin : null;
+  const names = (saved.state.origins ?? []).find((o) => o.origin === origin)?.localStorage.map((i) => i.name) ?? [];
+  if (names.length) await page.evaluate((keys: string[]) => keys.forEach((k) => localStorage.removeItem(k)), names).catch(() => {});
+}
+
+/**
+ * Right before a screen's shot: the role signed in can reach the screen (`check` shows, or returns true, within
+ * `timeout` ms, 10 s by default). When it cannot, the flow fails as "no access", and vibeboard keeps that role's
+ * picture of the screen as a "no access" variant instead of reporting a broken flow.
+ */
+export async function expectAccess(page: Page, check: Locator | string | ((page: Page) => Promise<boolean>), opts: { timeout?: number; testInfo?: TestInfo } = {}): Promise<void> {
+  const timeout = opts.timeout ?? 10_000;
+  if (await reached(page, check, timeout)) return;
+  // A page the server refused or broke (429 rate limit, 500) is not the role lacking access: a plain failure.
+  const trouble = await serverTrouble(page);
+  if (trouble) throw new Error(`the server answered ${trouble} instead of the page, so access was not checked`);
+  // The run reads this annotation from the report: a failure here is "no access", one before it a broken flow.
+  (opts.testInfo ?? test.info()).annotations.push({ type: "vibeboard-access", description: "none" });
+  const what = typeof check === "function" ? "the access check" : String(check);
+  const as = process.env.VIBEBOARD_ROLE ? ` signed in as ${process.env.VIBEBOARD_ROLE}` : "";
+  throw new Error(`no access${as}: ${what} did not show within ${timeout} ms`);
+}
+
+/** "429 Too Many Requests" or "500 …" when the page's own load (or its text) says the server refused it; else null. */
+async function serverTrouble(page: Page): Promise<string | null> {
+  const status = await page
+    .evaluate(() => {
+      const nav = performance.getEntriesByType("navigation")[0] as (PerformanceEntry & { responseStatus?: number }) | undefined;
+      return nav?.responseStatus ?? 0;
+    })
+    .catch(() => 0);
+  if (status === 429 || status >= 500) return status === 429 ? "429 Too Many Requests" : `${status}`;
+  const text = await page.locator("body").innerText({ timeout: 1_000 }).catch(() => "");
+  const head = text.slice(0, 400);
+  if (/too many requests|rate limit(ed)? exceeded/i.test(head)) return "429 Too Many Requests";
+  if (/^\s*(internal server error|502 bad gateway|503 service unavailable|504 gateway time-?out)\b/im.test(head)) return head.trim().split("\n")[0];
+  return null;
+}
+
+async function reached(page: Page, check: Locator | string | ((page: Page) => Promise<boolean>), timeout: number): Promise<boolean> {
+  if (typeof check !== "function") {
+    const locator = typeof check === "string" ? page.locator(check) : check;
+    return locator.first().waitFor({ state: "visible", timeout }).then(() => true, () => false);
+  }
+  const end = Date.now() + timeout;
+  for (;;) {
+    if (await check(page).catch(() => false)) return true;
+    if (Date.now() >= end) return false;
+    await page.waitForTimeout(Math.min(250, Math.max(0, end - Date.now())));
+  }
+}
