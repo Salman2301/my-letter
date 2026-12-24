@@ -8,6 +8,8 @@
 		"binding": "ASSETS",
 		"directory": ".svelte-kit/cloudflare"
 	},
+	"workers_dev": true,
+	"routes": [{ "pattern": "letter.ascodelabs.com", "custom_domain": true }],
 	"observability": { "enabled": true }
 	// Secrets (set with `wrangler secret put`): SUPABASE_URL, SUPABASE_SECRET_KEY, RATE_LIMIT_SALT
 }
