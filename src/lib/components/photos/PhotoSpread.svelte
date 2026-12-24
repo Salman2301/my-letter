@@ -3,7 +3,11 @@
 	import PhotoFrame from './PhotoFrame.svelte';
 
 	/** The photos tucked into a letter: laid out like prints on the paper; tap one to see it large. */
-	let { photos, sender = null }: { photos: PhotoView[]; sender?: string | null } = $props();
+	let {
+		photos,
+		sender = null,
+		onselect
+	}: { photos: PhotoView[]; sender?: string | null; /** if set, tapping a photo calls this instead of enlarging it */ onselect?: (i: number) => void } = $props();
 
 	let dialog = $state<HTMLDialogElement>();
 	let current = $state(0);
@@ -22,7 +26,7 @@
 {#if photos.length}
 	<div class="spread n{photos.length}" aria-label="Photos">
 		{#each photos as p, i (p.url)}
-			<button type="button" class="print" style:--i={i} onclick={() => show(i)} aria-label="View {alt(p, i)} larger">
+			<button type="button" class="print" style:--i={i} onclick={() => (onselect ? onselect(i) : show(i))} aria-label={onselect ? `Photo ${i + 1} on the letter: tap to change it` : `View ${alt(p, i)} larger`}>
 				<PhotoFrame src={p.url} w={p.w} h={p.h} meta={p} size={photos.length === 1 ? 'lg' : 'md'} alt={alt(p, i)} />
 			</button>
 		{/each}

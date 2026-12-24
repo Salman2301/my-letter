@@ -3,6 +3,8 @@
 	import Sheet from '$lib/components/editor/Sheet.svelte';
 	import PhotoEditor from './PhotoEditor.svelte';
 	import PhotoFrame from './PhotoFrame.svelte';
+	import { onMount } from 'svelte';
+	import { loadDraftPhotos, saveDraftPhotos } from '$lib/photo-draft';
 
 	/**
 	 * The photo panel inside the letter editor form. It renders the form fields itself:
@@ -11,8 +13,12 @@
 	interface Props {
 		existing?: PhotoView[];
 		onchange?: (count: number) => void;
+		/** Called with what to show on the letter preview whenever the list changes. */
+		onitems?: (photos: PhotoView[]) => void;
+		/** Write page: keep the photos in the browser draft (IndexedDB) and restore them on load. */
+		draft?: boolean;
 	}
-	let { existing = [], onchange }: Props = $props();
+	let { existing = [], onchange, onitems, draft = false }: Props = $props();
 
 	type Item = {
 		id: number;
@@ -111,6 +117,12 @@
 		announce('Photo updated.');
 	}
 
+	/** Opens photo n in the editor (used when the photo is tapped on the letter preview). */
+	export function editAt(n: number) {
+		const it = items[n];
+		if (it) edit(it);
+	}
+
 	function remove(id: number) {
 		items = items.filter((it) => it.id !== id);
 		message = '';
@@ -161,6 +173,28 @@
 			}
 		};
 	}
+
+	// ── Draft + preview ────────────────────────────────────────────────────────
+	let draftReady = $state(!draft);
+	onMount(async () => {
+		if (!draft) return;
+		const saved = await loadDraftPhotos();
+		for (const p of saved) {
+			if (items.length >= PHOTO_LIMITS.max) break;
+			const file = new File([p.blob], 'photo.jpg', { type: 'image/jpeg' });
+			items.push({ id: nextId++, kind: 'new', file, w: p.w, h: p.h, meta: p.meta, preview: await readAsDataURL(file) });
+		}
+		draftReady = true;
+	});
+
+	$effect(() => {
+		const views: PhotoView[] = items.map((it) => ({ url: it.preview, w: it.w, h: it.h, ...it.meta }));
+		onitems?.(views);
+		if (!draft || !draftReady) return;
+		const list = items.filter((it) => it.kind === 'new').map((it) => ({ blob: it.file as Blob, w: it.w, h: it.h, meta: $state.snapshot(it.meta) }));
+		const t = setTimeout(() => saveDraftPhotos(list), 300);
+		return () => clearTimeout(t);
+	});
 
 	let lastCount = -1;
 	$effect(() => {

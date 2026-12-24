@@ -224,8 +224,22 @@ test('photo attachments: crop, filter, frame, caption, read and remove', async (
 	await editor.getByRole('button', { name: 'Done' }).click();
 	await expect(page.getByRole('button', { name: 'Edit photo 1' })).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Edit photo 2' })).toHaveCount(0);
+	// Live preview: the photo sits on the letter, with its filter.
+	const onLetter = page.getByLabel('Letter preview').getByRole('img', { name: 'The lake, 2019' });
+	await expect(onLetter).toBeVisible();
+	expect(await onLetter.evaluate((el) => getComputedStyle(el).filter)).toContain('grayscale');
 	await noOverflow(page);
 	await shot(page, 'write-photos');
+
+	// Draft: a reload brings the words and the photo back.
+	await page.waitForTimeout(1200);
+	await page.reload({ waitUntil: 'networkidle' });
+	await expect(page.getByText('We kept your draft.')).toBeVisible();
+	await expect(page.getByLabel('Letter preview').getByRole('img', { name: 'The lake, 2019' })).toBeVisible();
+	// Tapping the photo on the letter opens it in the photo editor.
+	await page.getByRole('button', { name: /Photo 1 on the letter/ }).click();
+	await expect(page.getByRole('dialog').getByRole('tab', { name: 'Frame' })).toBeVisible();
+	await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
 
 	await page.getByRole('button', { name: 'Seal & get link' }).click();
 	await expect(page).toHaveURL(/\/e\/[A-Za-z0-9]+\?k=/);

@@ -18,6 +18,8 @@
 	import VoiceRecorder from '../VoiceRecorder.svelte';
 	import PhotoAttachments from '../photos/PhotoAttachments.svelte';
 	import type { PhotoView } from '$lib/photos';
+	import PhotoSpread from '../photos/PhotoSpread.svelte';
+	import { clearDraftPhotos, loadDraftPhotos } from '$lib/photo-draft';
 
 	interface Props {
 		mode: 'create' | 'edit';
@@ -66,7 +68,11 @@
 	let photosUsed = $state(false);
 	// svelte-ignore state_referenced_locally
 	let photoCount = $state(photos.length);
-	let photoPanel = $state<{ getFiles: () => Map<string, File> }>();
+	let photoPanel = $state<{ getFiles: () => Map<string, File>; editAt: (n: number) => void }>();
+	// svelte-ignore state_referenced_locally
+	let previewPhotos = $state<PhotoView[]>(photos);
+	/** Bumped to throw away the photo panel (Start fresh). */
+	let photoKey = $state(0);
 	// svelte-ignore state_referenced_locally
 	let privacy = $state<'private' | 'passcode' | 'public'>(
 		initial.isPublic ? 'public' : hasPasscode ? 'passcode' : 'private'
@@ -124,6 +130,9 @@
 					restoredDraft = true;
 					if (v.design !== design.id) loadDesign(v.design);
 				}
+				// Photos come back only with their letter; a stale photo draft is dropped.
+				if (restoredDraft) loadDraftPhotos().then((p) => p.length && (photosUsed = true));
+				else clearDraftPhotos();
 			} catch {
 				/* storage unavailable */
 			}
@@ -308,6 +317,7 @@
 				} catch {
 					/* ignore */
 				}
+				clearDraftPhotos();
 			}
 			if (result.type === 'success') onsaved?.();
 			await update({ reset: false });
@@ -339,6 +349,11 @@
 					restoredDraft = false;
 					loadDesign(initial.design);
 					localStorage.removeItem(DRAFT_KEY);
+					clearDraftPhotos();
+					photosUsed = false;
+					photoCount = 0;
+					previewPhotos = [];
+					photoKey++;
 				}}>Start fresh</button
 			>
 		</p>
@@ -414,6 +429,17 @@
 					aria-label="Your name"
 				/>
 			</div>
+
+			{#if previewPhotos.length}
+				<PhotoSpread
+					photos={previewPhotos}
+					sender={v.sender}
+					onselect={(i) => {
+						panel = 'photos';
+						photoPanel?.editAt(i);
+					}}
+				/>
+			{/if}
 
 			{#each shownStickers as k, i (i)}
 				<button
@@ -493,9 +519,20 @@
 	</div>
 	<!-- Mounted once opened (or when editing a letter with photos) so the photos are sent with the form. -->
 	<div class="panel" hidden={panel !== 'photos'}>
-		{#if photosUsed || photos.length}
-			<PhotoAttachments bind:this={photoPanel} existing={photos} onchange={(c) => (photoCount = c)} />
-		{/if}
+		{#key photoKey}
+			{#if photosUsed || photos.length}
+				<PhotoAttachments
+					bind:this={photoPanel}
+					existing={photos}
+					draft={mode === 'create'}
+					onchange={(c) => (photoCount = c)}
+					onitems={(p) => {
+						previewPhotos = p;
+						photoCount = p.length;
+					}}
+				/>
+			{/if}
+		{/key}
 		{#if errors?.photos}<p class="err">{errors.photos}</p>{/if}
 	</div>
 
