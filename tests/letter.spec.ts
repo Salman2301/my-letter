@@ -187,7 +187,7 @@ test('open letter with comments and share buttons', async ({ page, browser }) =>
 	await shot(r.page, 'open-letter');
 	await r.ctx.close();
 	await page.goto('/open');
-	await expect(page.getByRole('heading', { name: 'To my old school' })).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'To my old school' }).first()).toBeVisible();
 	await deleteLetter(page, manageUrl);
 });
 
@@ -198,4 +198,71 @@ test('designs api, music, bad links and owner page protection', async ({ request
 	expect((await request.get('/l/doesnotexist123')).status()).toBe(404);
 	expect((await request.get('/l/../../etc')).status()).toBe(404);
 	expect((await request.get('/e/doesnotexist123?k=nope')).status()).toBe(404);
+});
+
+test('photo attachments: crop, filter, frame, caption, read and remove', async ({ page, browser }) => {
+	await page.goto('/write?occasion=birthday');
+	await page.evaluate(() => localStorage.clear());
+	await page.reload({ waitUntil: 'networkidle' });
+	const to = page.getByPlaceholder('their name');
+	await expect(async () => {
+		await to.fill('Noor');
+		await expect(page.getByLabel('Greeting')).toHaveValue(/Noor/, { timeout: 500 });
+	}).toPass();
+	await page.getByRole('textbox', { name: 'Your letter' }).fill('Remember this day?');
+	await page.getByLabel('Your name').fill('Playwright');
+
+	await page.getByRole('tab', { name: /Photos/ }).click();
+	await page.locator('input[type=file][accept="image/*"]').setInputFiles('tests/fixtures/photo.jpg');
+	const editor = page.getByRole('dialog');
+	await editor.getByRole('tab', { name: 'Filter' }).click();
+	await editor.getByRole('radio', { name: 'Black & white' }).click();
+	await editor.getByRole('tab', { name: 'Frame' }).click();
+	await editor.getByRole('radio', { name: 'Taped' }).click();
+	await editor.getByLabel(/Caption/).fill('The lake, 2019');
+	await shot(page, 'photo-editor');
+	await editor.getByRole('button', { name: 'Done' }).click();
+	await expect(page.getByRole('button', { name: 'Edit photo 1' })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Edit photo 2' })).toHaveCount(0);
+	await noOverflow(page);
+	await shot(page, 'write-photos');
+
+	await page.getByRole('button', { name: 'Seal & get link' }).click();
+	await expect(page).toHaveURL(/\/e\/[A-Za-z0-9]+\?k=/);
+	await expect(page.getByText('📷 1 photo')).toBeVisible();
+	const shareUrl = await page.getByLabel('Share link').inputValue();
+	const manageUrl = page.url();
+
+	const r = await asReader(browser);
+	await r.page.goto(shareUrl);
+	await expect(r.page.getByText(/A photo inside/)).toBeVisible();
+	await r.page.getByRole('button', { name: 'Open your letter' }).click();
+	const img = r.page.getByRole('img', { name: 'The lake, 2019' }).first();
+	await expect(img).toBeVisible();
+	await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth)).toBeGreaterThan(0);
+	expect(await img.evaluate((el) => getComputedStyle(el).filter)).toContain('grayscale');
+	const src = (await img.getAttribute('src'))!;
+	const res = await r.page.request.get(src);
+	expect(res.status()).toBe(200);
+	expect(res.headers()['content-type']).toBe('image/jpeg');
+	expect((await res.body()).toString('latin1')).not.toContain('GPS-SECRET');
+	expect((await r.page.request.get(src.replace(/t=[^&]+/, 't=nope'))).status()).toBe(404);
+	await shot(r.page, 'letter-photos');
+	await r.page.getByRole('button', { name: /View The lake, 2019 larger/ }).click();
+	await expect(r.page.getByRole('dialog', { name: 'Photo viewer' })).toBeVisible();
+	await r.page.keyboard.press('Escape');
+	await noOverflow(r.page);
+	await r.ctx.close();
+
+	// Remove the photo while editing: it is deleted from storage too.
+	await page.goto(manageUrl);
+	await page.getByRole('button', { name: 'Edit letter' }).click();
+	await page.getByRole('tab', { name: /Photos/ }).click();
+	await page.getByRole('button', { name: 'Remove photo 1' }).click();
+	await page.getByRole('button', { name: 'Save changes' }).click();
+	await expect(page.getByText('Changes saved.')).toBeVisible();
+	await expect(page.getByText('📷 1 photo')).toHaveCount(0);
+	expect((await page.request.get(new URL(src, shareUrl).toString())).status()).toBe(404);
+
+	await deleteLetter(page, manageUrl);
 });

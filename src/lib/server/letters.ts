@@ -3,7 +3,9 @@ import { expiryToTime, type LetterInput, type PublicLetter } from '$lib/letter';
 import { isOccasion } from '$lib/occasions';
 import { defaultDesignFor, isDesignId, type Sticker } from '$lib/designs/render';
 import { isTrackId } from '$lib/music';
+import type { StoredPhoto } from '$lib/photos';
 import { db } from './env';
+import { storedPhotos } from './photos';
 import { hashPasscode, newSlug, newToken, safeEqual, sha256 } from './crypto';
 
 export interface LetterRow {
@@ -24,6 +26,7 @@ export interface LetterRow {
 	audio_key: string | null;
 	audio_type: string | null;
 	audio_seconds: number | null;
+	photos: string | null;
 	passcode_hash: string | null;
 	reveal_at: number | null;
 	expires_at: number | null;
@@ -64,6 +67,7 @@ export function toPublic(row: LetterRow): PublicLetter {
 		stickers: parseStickersJson(row.stickers),
 		music: row.music && isTrackId(row.music) ? row.music : null,
 		voiceSeconds: row.audio_key ? row.audio_seconds : null,
+		photoCount: storedPhotos(row.photos).length,
 		isPublic: !!row.is_public,
 		allowComments: !!row.is_public && !!row.allow_comments,
 		readOnce: !!row.read_once,
@@ -125,7 +129,7 @@ export interface AudioInfo {
 	seconds: number;
 }
 
-export async function createLetter(input: LetterInput, device: string, audio: AudioInfo | null) {
+export async function createLetter(input: LetterInput, device: string, audio: AudioInfo | null, photos: StoredPhoto[] = []) {
 	const token = newToken();
 	const now = Date.now();
 	const id = crypto.randomUUID();
@@ -138,15 +142,16 @@ export async function createLetter(input: LetterInput, device: string, audio: Au
 			await db()
 				.prepare(
 					`INSERT INTO letters (id, slug, edit_token_hash, device_hash, recipient, sender, greeting, closing,
-					 occasion, design, body, stickers, music, audio_key, audio_type, audio_seconds, passcode_hash,
+					 occasion, design, body, stickers, music, audio_key, audio_type, audio_seconds, photos, passcode_hash,
 					 reveal_at, expires_at, read_once, is_public, allow_comments, created_at, updated_at)
-					 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+					 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
 				)
 				.bind(
 					id, slug, await sha256(token), device, input.recipient, input.sender, input.greeting,
 					input.closing, input.occasion, input.design, input.body,
 					input.stickers ? JSON.stringify(input.stickers) : null, input.music,
-					audio?.key ?? null, audio?.type ?? null, audio?.seconds ?? null, passcodeHash, revealAt,
+					audio?.key ?? null, audio?.type ?? null, audio?.seconds ?? null,
+					photos.length ? JSON.stringify(photos) : null, passcodeHash, revealAt,
 					expiresAt, input.readOnce ? 1 : 0, input.isPublic ? 1 : 0, input.allowComments ? 1 : 0, now, now
 				)
 				.run();
@@ -164,7 +169,8 @@ export async function createLetter(input: LetterInput, device: string, audio: Au
 export async function updateLetter(
 	row: LetterRow,
 	input: LetterInput,
-	audio: AudioInfo | null | undefined
+	audio: AudioInfo | null | undefined,
+	photos?: StoredPhoto[]
 ) {
 	const now = Date.now();
 	const sets: string[] = [];
@@ -195,6 +201,7 @@ export async function updateLetter(
 		set('audio_type', audio?.type ?? null);
 		set('audio_seconds', audio?.seconds ?? null);
 	}
+	if (photos !== undefined) set('photos', photos.length ? JSON.stringify(photos) : null);
 	set('updated_at', now);
 	await db()
 		.prepare(`UPDATE letters SET ${sets.join(', ')} WHERE id = ?`)
@@ -216,12 +223,13 @@ export async function recordView(row: LetterRow) {
 		.run();
 }
 
-/** Read-once letters: wipe the words and the voice note once they have been read. */
+/**
+ * Read-once letters: wipe the words once they have been read. The voice note and photos stay reachable
+ * (by token) for MEDIA_GRACE_MS so the open page can still play/show them, then sweepBurnedMedia deletes them.
+ */
 export async function burn(row: LetterRow) {
 	await db()
-		.prepare(
-			"UPDATE letters SET burned_at = ?, body = '', audio_key = NULL, audio_type = NULL, audio_seconds = NULL WHERE id = ? AND burned_at IS NULL"
-		)
+		.prepare("UPDATE letters SET burned_at = ?, body = '' WHERE id = ? AND burned_at IS NULL")
 		.bind(Date.now(), row.id)
 		.run();
 }

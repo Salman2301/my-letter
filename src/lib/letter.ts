@@ -43,6 +43,7 @@ export interface PublicLetter {
 	stickers: Sticker[] | null;
 	music: string | null;
 	voiceSeconds: number | null;
+	photoCount: number;
 	isPublic: boolean;
 	allowComments: boolean;
 	readOnce: boolean;
@@ -109,7 +110,7 @@ export function defaultFormValues(occasionId: string, designId?: string | null):
 	};
 }
 
-export type FieldErrors = Partial<Record<keyof LetterInput | 'form' | 'voice', string>>;
+export type FieldErrors = Partial<Record<keyof LetterInput | 'form' | 'voice' | 'photos', string>>;
 
 /** Collapse runs of whitespace on a single line and trim. */
 function cleanLine(v: unknown): string {

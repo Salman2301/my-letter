@@ -9,7 +9,9 @@ import {
 	listComments, recordView, stateOf, toPublic, type LetterRow
 } from '$lib/server/letters';
 import { allow, clientKey } from '$lib/server/rate-limit';
-import { VOICE_GRACE_MS, voiceUrl } from '$lib/server/voice-access';
+import { VOICE_GRACE_MS, photoUrls, voiceUrl } from '$lib/server/voice-access';
+import { deletePhotos, storedPhotos } from '$lib/server/photos';
+import type { PhotoView } from '$lib/photos';
 import type { Actions, PageServerLoad } from './$types';
 
 async function load404(slug: string): Promise<LetterRow> {
@@ -18,12 +20,15 @@ async function load404(slug: string): Promise<LetterRow> {
 	return row;
 }
 
-/** Deletes a burned letter's voice note once the grace period is over. */
-async function sweepVoice(row: LetterRow) {
-	if (row.burned_at && row.audio_key && row.burned_at + VOICE_GRACE_MS < Date.now()) {
-		await cf().AUDIO.delete(row.audio_key).catch(() => {});
-		await db().prepare('UPDATE letters SET audio_key = NULL, audio_type = NULL, audio_seconds = NULL WHERE id = ?').bind(row.id).run();
-	}
+/** Deletes a burned letter's voice note and photos once the grace period is over. */
+async function sweepMedia(row: LetterRow) {
+	if (!row.burned_at || row.burned_at + VOICE_GRACE_MS >= Date.now() || (!row.audio_key && !row.photos)) return;
+	if (row.audio_key) await cf().AUDIO.delete(row.audio_key).catch(() => {});
+	await deletePhotos(cf().AUDIO, storedPhotos(row.photos).map((p) => p.key));
+	await db()
+		.prepare('UPDATE letters SET audio_key = NULL, audio_type = NULL, audio_seconds = NULL, photos = NULL WHERE id = ?')
+		.bind(row.id)
+		.run();
 }
 
 export const load: PageServerLoad = async ({ params, request, setHeaders, cookies, url }) => {
@@ -33,8 +38,8 @@ export const load: PageServerLoad = async ({ params, request, setHeaders, cookie
 	const letter = toPublic(row);
 	const design = getDesign(letter.design)!;
 	const owner = await isOwner(row, url.searchParams.get('k'), await deviceHash(cookies));
-	const base = { state, letter, design, owner, revealAt: row.reveal_at, locked: false, gated: false, body: null as string | null, voice: null as string | null, comments: [] as Awaited<ReturnType<typeof listComments>> };
-	if (state === 'burned') await sweepVoice(row);
+	const base = { state, letter, design, owner, revealAt: row.reveal_at, locked: false, gated: false, body: null as string | null, voice: null as string | null, photos: [] as PhotoView[], comments: [] as Awaited<ReturnType<typeof listComments>> };
+	if (state === 'burned') await sweepMedia(row);
 	if (state !== 'ok') return base;
 
 	const locked = !!row.passcode_hash;
@@ -43,7 +48,7 @@ export const load: PageServerLoad = async ({ params, request, setHeaders, cookie
 	const comments = row.is_public ? await listComments(row) : [];
 	if (locked || gated) return { ...base, locked, gated, comments };
 	if (!owner && !isBot(request.headers.get('user-agent'))) await recordView(row);
-	return { ...base, body: row.body, voice: await voiceUrl(row), comments };
+	return { ...base, body: row.body, voice: await voiceUrl(row), photos: await photoUrls(row), comments };
 };
 
 export const actions: Actions = {
@@ -62,11 +67,12 @@ export const actions: Actions = {
 		}
 		const body = row.body;
 		const voice = await voiceUrl(row);
+		const photos = await photoUrls(row);
 		if (!owner) {
 			await recordView(row);
 			if (row.read_once) await burn(row);
 		}
-		return { body, voice };
+		return { body, voice, photos };
 	},
 
 	comment: async ({ params, request, getClientAddress }) => {

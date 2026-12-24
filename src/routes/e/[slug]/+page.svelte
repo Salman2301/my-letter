@@ -41,7 +41,8 @@
 			letter.readOnce ? '🔥 Read once' : null,
 			data.expiresAt ? `⌛ Expires ${new Date(data.expiresAt).toLocaleDateString()}` : null,
 			letter.music ? `🎵 ${getTrack(letter.music)?.title ?? 'Music'}` : null,
-			data.voice ? '🎙️ Voice note' : null
+			data.voice ? '🎙️ Voice note' : null,
+			letter.photoCount ? `📷 ${letter.photoCount} photo${letter.photoCount > 1 ? 's' : ''}` : null
 		].filter(Boolean) as string[]
 	);
 
@@ -130,6 +131,7 @@
 			revealAt={data.revealAt}
 			expiresAt={data.expiresAt}
 			voice={data.voice}
+			photos={data.photos}
 			action="?/save"
 			submitLabel="Save changes"
 			hidden={data.token ? { k: data.token } : {}}

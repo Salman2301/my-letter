@@ -71,6 +71,7 @@
 								{#if l.readOnce}<span>🔥 Once</span>{/if}
 								{#if l.music}<span>🎵</span>{/if}
 								{#if l.voiceSeconds}<span>🎙️</span>{/if}
+								{#if l.photoCount}<span>📷</span>{/if}
 							</p>
 						</div>
 					</a>

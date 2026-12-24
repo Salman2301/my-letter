@@ -10,6 +10,8 @@
 	import MusicPlayer from '$lib/components/MusicPlayer.svelte';
 	import ShareButtons from '$lib/components/ShareButtons.svelte';
 	import VoicePlayer from '$lib/components/VoicePlayer.svelte';
+	import PhotoSpread from '$lib/components/photos/PhotoSpread.svelte';
+	import type { PhotoView } from '$lib/photos';
 	import { REPORT_REASONS, fillGreeting } from '$lib/letter';
 	import { getOccasion } from '$lib/occasions';
 
@@ -18,11 +20,20 @@
 	const letter = $derived(data.letter);
 	const design = $derived(data.design);
 	const occasion = $derived(getOccasion(letter.occasion));
+	const extras = $derived(
+		[
+			letter.photoCount ? `📷 ${letter.photoCount === 1 ? 'A photo' : `${letter.photoCount} photos`} inside` : '',
+			letter.voiceSeconds ? '🎙️ Includes a voice note' : '',
+			letter.music ? '🎵 Plays soft music' : ''
+		].filter(Boolean)
+	);
 
 	// svelte-ignore state_referenced_locally
 	let body = $state<string | null>(data.body);
 	// svelte-ignore state_referenced_locally
 	let voice = $state<string | null>(data.voice);
+	// svelte-ignore state_referenced_locally
+	let photos = $state<PhotoView[]>(data.photos);
 	let phase = $state<'sealed' | 'opening' | 'open'>('sealed');
 	let opening = $state(false);
 	let openError = $state<string | null>(null);
@@ -130,8 +141,8 @@
 				<button type="button" class="btn-primary open-btn" onclick={open} disabled={phase === 'opening'}>
 					Open your letter
 				</button>
-				{#if letter.music || letter.voiceSeconds}
-					<p class="hint">{letter.voiceSeconds ? '🎙️ Includes a voice note' : ''}{letter.music && letter.voiceSeconds ? ' · ' : ''}{letter.music ? '🎵 Plays soft music' : ''}</p>
+				{#if extras.length}
+					<p class="hint">{extras.join(' · ')}</p>
 				{/if}
 			{:else}
 				<form
@@ -147,6 +158,7 @@
 							if (result.type === 'success' && typeof result.data?.body === 'string') {
 								body = result.data.body;
 								voice = (result.data.voice as string | null) ?? null;
+								photos = (result.data.photos as PhotoView[] | undefined) ?? [];
 								if (letter.music) musicOn = true;
 								setTimeout(() => (phase = 'opening'), 200);
 							} else if (result.type === 'failure') {
@@ -199,6 +211,7 @@
 							<VoicePlayer src={voice} seconds={letter.voiceSeconds} sender={letter.sender} onplay={() => player?.pause()} />
 						</div>
 					{/if}
+					<PhotoSpread {photos} sender={letter.sender} />
 				</DesignedPaper>
 			</div>
 

@@ -4,7 +4,8 @@ import { getDesign } from '$lib/server/designs';
 import { deviceHash } from '$lib/server/device';
 import { cf } from '$lib/server/env';
 import { deleteLetter, getForOwner, stateOf, toPublic, updateLetter } from '$lib/server/letters';
-import { voiceUrl } from '$lib/server/voice-access';
+import { photoUrls, voiceUrl } from '$lib/server/voice-access';
+import { commitPhotos, deletePhotos, parsePhotoForm, storedPhotos } from '$lib/server/photos';
 import { deleteVoice, parseVoiceUpload, saveVoice } from '$lib/server/voice';
 import type { Actions, PageServerLoad } from './$types';
 
@@ -41,6 +42,7 @@ export const load: PageServerLoad = async ({ params, url, cookies, setHeaders })
 		revealAt: row.reveal_at,
 		expiresAt: row.expires_at,
 		voice: vurl && row.audio_seconds ? { url: vurl, seconds: row.audio_seconds } : null,
+		photos: await photoUrls(row),
 		views: row.views,
 		firstOpenedAt: row.first_opened_at,
 		lastOpenedAt: row.last_opened_at,
@@ -61,6 +63,10 @@ export const actions: Actions = {
 		const parsed = parseLetterForm(form, 'edit');
 		if (!parsed.ok) return fail(400, { errors: parsed.errors });
 
+		const existingPhotos = storedPhotos(row.photos);
+		const photoPlan = await parsePhotoForm(form, existingPhotos);
+		if (photoPlan && 'error' in photoPlan) return fail(400, { errors: { photos: photoPlan.error } });
+
 		let audio: Parameters<typeof updateLetter>[2] = undefined;
 		const action = String(form.get('voice_action') ?? 'keep');
 		if (action === 'new') {
@@ -70,12 +76,20 @@ export const actions: Actions = {
 		} else if (action === 'remove') audio = null;
 		if (audio !== undefined && row.audio_key) await deleteVoice(cf().AUDIO, row.audio_key).catch(() => {});
 
-		await updateLetter(row, parsed.value, audio);
+		let photos: Parameters<typeof updateLetter>[3] = undefined;
+		if (photoPlan) {
+			const { stored, removed } = await commitPhotos(cf().AUDIO, photoPlan.plan, existingPhotos);
+			photos = stored;
+			await deletePhotos(cf().AUDIO, removed);
+		}
+
+		await updateLetter(row, parsed.value, audio, photos);
 		return { saved: true };
 	},
 	delete: async ({ params, request, cookies }) => {
 		const row = await owner(params.slug, await request.formData(), cookies);
 		if (row.audio_key) await deleteVoice(cf().AUDIO, row.audio_key).catch(() => {});
+		await deletePhotos(cf().AUDIO, storedPhotos(row.photos).map((p) => p.key));
 		await deleteLetter(row);
 		redirect(303, '/letters?deleted=1');
 	}

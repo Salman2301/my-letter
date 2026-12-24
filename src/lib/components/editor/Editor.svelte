@@ -16,6 +16,8 @@
 	import OccasionPicker from './OccasionPicker.svelte';
 	import MusicPicker from '../MusicPicker.svelte';
 	import VoiceRecorder from '../VoiceRecorder.svelte';
+	import PhotoAttachments from '../photos/PhotoAttachments.svelte';
+	import type { PhotoView } from '$lib/photos';
 
 	interface Props {
 		mode: 'create' | 'edit';
@@ -26,6 +28,7 @@
 		revealAt?: number | null;
 		expiresAt?: number | null;
 		voice?: { url: string; seconds: number } | null;
+		photos?: PhotoView[];
 		action?: string;
 		submitLabel: string;
 		/** extra hidden inputs, e.g. the owner token */
@@ -41,6 +44,7 @@
 		revealAt: existingReveal = null,
 		expiresAt = null,
 		voice = null,
+		photos = [],
 		action = '',
 		submitLabel,
 		hidden = {},
@@ -57,8 +61,12 @@
 	let stickers = $state<Sticker[] | null>(parseInitialStickers(initial.stickers));
 	// svelte-ignore state_referenced_locally
 	let music = $state<string | null>(initial.music || null);
-	let panel = $state<'' | 'stickers' | 'music' | 'voice'>('');
+	let panel = $state<'' | 'stickers' | 'music' | 'voice' | 'photos'>('');
 	let voiceUsed = $state(false);
+	let photosUsed = $state(false);
+	// svelte-ignore state_referenced_locally
+	let photoCount = $state(photos.length);
+	let photoPanel = $state<{ getFiles: () => Map<string, File> }>();
 	// svelte-ignore state_referenced_locally
 	let privacy = $state<'private' | 'passcode' | 'public'>(
 		initial.isPublic ? 'public' : hasPasscode ? 'passcode' : 'private'
@@ -273,6 +281,7 @@
 	function togglePanel(p: typeof panel) {
 		panel = panel === p ? '' : p;
 		if (p === 'voice') voiceUsed = true;
+		if (p === 'photos') photosUsed = true;
 		selected = null;
 	}
 </script>
@@ -284,8 +293,13 @@
 	{action}
 	enctype="multipart/form-data"
 	class="editor"
-	use:enhance={() => {
+	use:enhance={({ formData }) => {
 		submitting = true;
+		// Browsers that can't put files into inputs: add the photos here.
+		for (const [field, file] of photoPanel?.getFiles() ?? []) {
+			const sent = formData.get(field);
+			if (!(sent instanceof File) || sent.size === 0) formData.set(field, file);
+		}
 		return async ({ result, update }) => {
 			submitting = false;
 			if (result.type === 'redirect' && mode === 'create') {
@@ -445,7 +459,10 @@
 			<span aria-hidden="true">🎵</span> Music{#if music}<i class="dot" aria-label="(on)"></i>{/if}
 		</button>
 		<button type="button" role="tab" aria-selected={panel === 'voice'} class={['tool', { on: panel === 'voice' }]} onclick={() => togglePanel('voice')}>
-			<span aria-hidden="true">🎙️</span> Voice note
+			<span aria-hidden="true">🎙️</span> Voice
+		</button>
+		<button type="button" role="tab" aria-selected={panel === 'photos'} class={['tool', { on: panel === 'photos', set: photoCount > 0 }]} onclick={() => togglePanel('photos')}>
+			<span aria-hidden="true">📷</span> Photos{#if photoCount}<i class="dot" aria-label="({photoCount})"></i>{/if}
 		</button>
 	</div>
 
@@ -473,6 +490,13 @@
 			<VoiceRecorder existing={voice} />
 		{/if}
 		{#if errors?.voice}<p class="err">{errors.voice}</p>{/if}
+	</div>
+	<!-- Mounted once opened (or when editing a letter with photos) so the photos are sent with the form. -->
+	<div class="panel" hidden={panel !== 'photos'}>
+		{#if photosUsed || photos.length}
+			<PhotoAttachments bind:this={photoPanel} existing={photos} onchange={(c) => (photoCount = c)} />
+		{/if}
+		{#if errors?.photos}<p class="err">{errors.photos}</p>{/if}
 	</div>
 
 	<!-- Delivery -->
@@ -776,7 +800,7 @@
 	}
 	.tools {
 		display: grid;
-		grid-template-columns: repeat(3, 1fr);
+		grid-template-columns: repeat(4, 1fr);
 		gap: 8px;
 	}
 	.tool {
@@ -953,5 +977,19 @@
 		width: 100%;
 		min-height: 54px;
 		font-size: 17px;
+	}
+	@media (max-width: 520px) {
+		.tools {
+			gap: 6px;
+		}
+		.tool {
+			flex-direction: column;
+			gap: 2px;
+			min-height: 58px;
+			font-size: 13px;
+		}
+		.tool > span {
+			font-size: 19px;
+		}
 	}
 </style>
