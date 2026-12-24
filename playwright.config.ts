@@ -1,12 +1,15 @@
-import type { PlaywrightTestConfig } from '@playwright/test';
+import { defineConfig, devices } from '@playwright/test';
 
-const config: PlaywrightTestConfig = {
+export default defineConfig({
 	webServer: {
-		command: 'npm run build && npm run preview',
-		port: 4173
+		command: 'npm run build && E2E_BYPASS_RATE_LIMIT=1 npm run preview -- --port 4173',
+		port: 4173,
+		reuseExistingServer: true
 	},
+	use: { baseURL: 'http://localhost:4173' },
 	testDir: 'tests',
-	testMatch: /(.+\.)?(test|spec)\.[jt]s/
-};
-
-export default config;
+	projects: [
+		{ name: 'desktop', use: { ...devices['Desktop Chrome'] } },
+		{ name: 'phone', use: { ...devices['Pixel 7'] } }
+	]
+});

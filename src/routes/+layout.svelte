@@ -1,14 +1,6 @@
-<script>
-	import '../app.pcss';
+<script lang="ts">
+	import '../app.css';
+	let { children } = $props();
 </script>
 
-<div class="page">
-	<slot />
-</div>
-
-<style lang="postcss">
-	.page {
-		@apply bg-background text-foreground;
-		min-height: 100vh;
-	}
-</style>
+{@render children()}

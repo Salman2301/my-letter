@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /$
+Allow: /write
+Allow: /terms
+Disallow: /l/
+Disallow: /e/
