@@ -1,7 +1,10 @@
 <script lang="ts">
 	import DesignedEnvelope from '$lib/components/DesignedEnvelope.svelte';
 	import DesignedPaper from '$lib/components/DesignedPaper.svelte';
-	import type { Design } from '$lib/designs/render';
+	import { resolveStickers, type Design } from '$lib/designs/render';
+	import MusicPlayer from '$lib/components/MusicPlayer.svelte';
+	import VoicePlayer from '$lib/components/VoicePlayer.svelte';
+	import PhotoSpread from '$lib/components/photos/PhotoSpread.svelte';
 	import type { HeroScene } from './types';
 
 	interface Props {
@@ -14,6 +17,9 @@
 	const scene = $derived(frozen?.scene ?? props.scene);
 	const design = $derived(frozen?.design ?? props.design);
 
+	const stickers = $derived(scene.stickers?.length ? [...resolveStickers(design, null), ...scene.stickers] : null);
+	let player = $state<{ pause: () => void }>();
+
 	let dialog: HTMLDialogElement;
 	let opening = $state(false);
 	let opened = $state(false);
@@ -25,6 +31,7 @@
 		dialog.showModal();
 	}
 	function close() {
+		player?.pause();
 		dialog.close();
 	}
 </script>
@@ -33,6 +40,11 @@
 	bind:this={dialog}
 	class="ex"
 	aria-label="Example letter"
+	onclose={() => {
+		// Unmount the letter so its music and voice note stop (Escape closes without close()).
+		opened = false;
+		opening = false;
+	}}
 	onclick={(e) => e.target === dialog && close()}
 >
 	<div class="theme" data-design={design.id}>
@@ -76,8 +88,19 @@
 						body={scene.body}
 						closing={scene.closing}
 						sender={scene.sender}
+						{stickers}
 						label="Example letter to {scene.recipient}"
-					/>
+					>
+						{#if scene.voice}
+							<div class="voice">
+								<VoicePlayer src={scene.voice.src} seconds={scene.voice.seconds} sender={scene.sender} onplay={() => player?.pause()} />
+							</div>
+						{/if}
+						<PhotoSpread photos={scene.photos ?? []} sender={scene.sender} />
+					</DesignedPaper>
+					{#if scene.music}
+						<div class="music"><MusicPlayer bind:this={player} trackId={scene.music} autoplayAfterGesture /></div>
+					{/if}
 					<div class="mt-6 flex flex-col items-center gap-3 sm:flex-row sm:justify-center">
 						<a
 							href="/write?occasion={scene.occasion}&design={design.id}"
@@ -179,5 +202,17 @@
 			opacity: 0;
 			transform: translateY(40px);
 		}
+	}
+	.voice {
+		margin-top: 22px;
+		position: relative;
+		z-index: 4;
+	}
+	.music {
+		margin-top: 14px;
+	}
+	/* room for the floating music bar under the buttons */
+	.letter:has(.music) {
+		padding-bottom: 84px;
 	}
 </style>

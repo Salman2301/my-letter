@@ -78,7 +78,7 @@
 					Some things deserve <em>more than a&nbsp;text.</em>
 				</h1>
 				<p class="lede">
-					Write a heartfelt letter in a design made for the moment. Add a song, or your own voice.
+					Write a heartfelt letter in a design made for the moment. Add a song, a photo, or your own voice.
 					Send a private link that opens like a real envelope.
 				</p>
 				<div

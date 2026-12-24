@@ -1,7 +1,9 @@
 <script lang="ts">
 	import DesignedEnvelope from '$lib/components/DesignedEnvelope.svelte';
 	import DesignedPaper from '$lib/components/DesignedPaper.svelte';
-	import type { Design } from '$lib/designs/render';
+	import { resolveStickers, type Design } from '$lib/designs/render';
+	import PhotoFrame from '$lib/components/photos/PhotoFrame.svelte';
+	import { getTrack } from '$lib/music';
 	import type { HeroScene } from './types';
 	import { onMount } from 'svelte';
 
@@ -23,6 +25,15 @@
 	const byId = $derived(new Map(designs.map((d) => [d.id, d])));
 	const scene = $derived(scenes[index]);
 	const design = $derived(byId.get(scene.design)!);
+	const stickers = $derived(scene.stickers?.length ? [...resolveStickers(design, null), ...scene.stickers] : null);
+	const extras = $derived(
+		[
+			scene.voice ? `🎙️ Voice note` : '',
+			scene.photos?.length ? `📷 ${scene.photos.length === 1 ? 'A photo' : `${scene.photos.length} photos`}` : '',
+			scene.music ? `🎵 ${getTrack(scene.music)?.title ?? 'Music'}` : ''
+		].filter(Boolean)
+	);
+	const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
 
 	const DURATION: Record<Phase, number> = {
 		sealed: 1300,
@@ -113,9 +124,22 @@
 				body={scene.body}
 				closing={scene.closing}
 				sender={scene.sender}
+				{stickers}
 				minHeight="100%"
 				label="Example {scene.label.toLowerCase()} letter to {scene.recipient}"
 			/>
+			{#if scene.photos?.[0]}
+				<div class="tucked" aria-hidden="true">
+					<PhotoFrame src={scene.photos[0].url} w={scene.photos[0].w} h={scene.photos[0].h} meta={scene.photos[0]} size="sm" alt="" />
+				</div>
+			{/if}
+			{#if scene.voice}
+				<div class="vn" aria-hidden="true">
+					<span class="play">▶</span>
+					<span class="wave">{#each Array(14) as _, i (i)}<i style="--h:{30 + ((i * 37) % 70)}%"></i>{/each}</span>
+					<span class="t">{fmt(scene.voice.seconds)}</span>
+				</div>
+			{/if}
 		</div>
 	{/key}
 </div>
@@ -138,6 +162,9 @@
 			</button>
 		{/each}
 	</div>
+	{#if extras.length}
+		<p class="extras">Tucked inside: {extras.join(' · ')}</p>
+	{/if}
 	<a
 		href="/write?occasion={scene.occasion}&design={scene.design}"
 		class="text-wax hover:text-wax-deep text-sm font-medium underline-offset-4 hover:underline"
@@ -310,6 +337,80 @@
 		.env-wrap,
 		.paper-wrap {
 			transition: opacity 0.2s ease !important;
+		}
+	}
+	.tucked {
+		position: absolute;
+		right: -14px;
+		bottom: 46px;
+		width: 104px;
+		z-index: 3;
+		filter: drop-shadow(0 10px 14px rgba(40, 20, 5, 0.25));
+		animation: tuck 0.7s 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+	}
+	.tucked :global(figure) {
+		width: 100%;
+		margin: 0;
+	}
+	.vn {
+		position: absolute;
+		left: -10px;
+		bottom: 22px;
+		z-index: 3;
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		padding: 7px 12px 7px 7px;
+		border-radius: 999px;
+		background: rgb(255 255 255 / 0.94);
+		box-shadow: 0 10px 24px -8px rgba(40, 20, 5, 0.35);
+		font: 600 12px/1 system-ui, sans-serif;
+		color: #4a3426;
+		animation: tuck 0.6s 0.8s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+	}
+	.vn .play {
+		display: grid;
+		place-items: center;
+		width: 26px;
+		height: 26px;
+		border-radius: 50%;
+		background: var(--color-wax, #b0473a);
+		color: #fff;
+		font-size: 10px;
+		padding-left: 2px;
+	}
+	.vn .wave {
+		display: flex;
+		align-items: center;
+		gap: 2px;
+		height: 18px;
+	}
+	.vn .wave i {
+		width: 3px;
+		height: var(--h);
+		border-radius: 2px;
+		background: currentColor;
+		opacity: 0.55;
+	}
+	@keyframes tuck {
+		from {
+			opacity: 0;
+			transform: translateY(10px) scale(0.9);
+		}
+	}
+	.extras {
+		font-size: 13px;
+		color: var(--color-ink-soft, #6b5a4e);
+		text-align: center;
+		margin: 0;
+	}
+	@media (min-width: 768px) {
+		.tucked {
+			right: -46px;
+			width: 124px;
+		}
+		.vn {
+			left: -40px;
 		}
 	}
 </style>
