@@ -16,13 +16,17 @@ async function writeLetter(
 ) {
 	await page.goto('/write?occasion=thanks');
 	await page.evaluate(() => localStorage.clear());
-	await page.reload();
+	await page.reload({ waitUntil: 'networkidle' });
 	await page.getByLabel('Dear…').fill(opts.recipient);
 	await page.getByLabel('Your letter').fill(opts.body);
 	await page.getByRole('button', { name: /What it changed for you/ }).click();
 	await page.keyboard.type('smile more.');
 	await page.getByLabel(/Your name/).fill('Playwright');
-	await page.getByRole('button', { name: 'Kraft paper' }).click();
+	const kraft = page.getByRole('button', { name: 'Kraft paper' });
+	await expect(async () => {
+		await kraft.click();
+		await expect(kraft).toHaveAttribute('aria-pressed', 'true', { timeout: 500 });
+	}).toPass();
 	if (opts.passcode) {
 		await page.getByLabel('Lock it with a passcode').check();
 		await page.getByRole('textbox', { name: 'Passcode' }).fill(opts.passcode);
